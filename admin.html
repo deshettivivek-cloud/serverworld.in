@@ -1847,8 +1847,8 @@ async function parsePdfDocument(arrayBuffer) {
               if (anchors.length > 0 && stopY === null) stopY = line.y;
               continue;
             }
-            const qm = line.text.match(/^(?:Q(?:uestion)?[\.\s]*)?(\d+)\.\s*(.*)$/i);
-            if (qm && line.text.length > 3) {
+            const qm = line.text.match(/^(?:Q(?:uestion)?[\.\s]*)?(\d+)\.(?:\s+.*)?$/i);
+            if (qm) {
               const qNum = parseInt(qm[1]);
               if (qNum >= 1 && qNum <= 300) {
                 anchors.push({ qNum, y: line.y });
@@ -1893,6 +1893,12 @@ async function parsePdfDocument(arrayBuffer) {
             }
           }
         }
+      }
+
+      if (Object.keys(questionCroppedImages).length > 0) {
+        extractedImages = Object.keys(questionCroppedImages)
+          .sort((a, b) => parseInt(a) - parseInt(b))
+          .map(k => questionCroppedImages[k]);
       }
 
       // If document is a scanned PDF (minimal selectable text and no embedded images), render pages to canvas
