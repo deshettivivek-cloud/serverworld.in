@@ -1078,10 +1078,10 @@ let profiles = JSON.parse(localStorage.getItem('sw_profiles') || 'null') || defa
 let results = JSON.parse(localStorage.getItem('sw_results') || 'null') || defaultResults;
 
 function saveAllState(){
-  localStorage.setItem('sw_courses', JSON.stringify(courses));
-  localStorage.setItem('sw_exams', JSON.stringify(exams));
-  localStorage.setItem('sw_profiles', JSON.stringify(profiles));
-  localStorage.setItem('sw_results', JSON.stringify(results));
+  try { localStorage.setItem('sw_courses', JSON.stringify(courses)); } catch(e) {}
+  try { localStorage.setItem('sw_exams', JSON.stringify(exams)); } catch(e) { console.warn('localStorage exams quota exceeded:', e); }
+  try { localStorage.setItem('sw_profiles', JSON.stringify(profiles)); } catch(e) {}
+  try { localStorage.setItem('sw_results', JSON.stringify(results)); } catch(e) {}
 }
 
 function showFlash(msg, type='success'){
