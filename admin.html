@@ -1665,6 +1665,29 @@ async function handleCreateExam(e){
     parsedQuestions = parseQuestionsFromTextAndImages(rawQText, window.tempCeImages || []);
   }
 
+  const criticalIssues = [];
+  parsedQuestions.forEach(q => {
+    const qNo = q.num || '?';
+    const stem = (q.q || '').trim();
+    const opts = q.opts || [];
+    const hasOptImgs = Array.isArray(q.optionImages) && q.optionImages.length === 4;
+    if (!stem || /^Question\s+\d+\s*:?\s*$/i.test(stem)) {
+      criticalIssues.push(`Q${qNo} (missing statement)`);
+    } else if (/[\uE000-\uF8FF\uFFFD]/.test(stem) || opts.some(o => /[\uE000-\uF8FF\uFFFD]/.test(o || ''))) {
+      criticalIssues.push(`Q${qNo} (unresolved Unicode glyph)`);
+    } else if (q.type !== 'blank' && !hasOptImgs && (opts.length < 4 || opts.slice(0, 4).some((o, idx) => !o || !o.trim() || o.trim() === `Option ${idx + 1}`))) {
+      criticalIssues.push(`Q${qNo} (incomplete options)`);
+    } else if (/\b(as shown in figure|shown in the figure|following figure|given circuit|force time graph)\b/i.test(stem) && !q.image && !hasOptImgs) {
+      criticalIssues.push(`Q${qNo} (missing required diagram)`);
+    } else if (q.review_status === 'needs_review' || validateKatexString(stem).length > 0 || opts.some(o => validateKatexString(o || '').length > 0)) {
+      criticalIssues.push(`Q${qNo} (needs review / KaTeX error)`);
+    }
+  });
+  if (criticalIssues.length > 0 && !window.__swBypassPublishGuard) {
+    alert(`Cannot publish: ${criticalIssues.length} critical extraction issue(s) detected:\n${criticalIssues.slice(0, 12).join(', ')}\n\nPlease review and fix these questions before publishing.`);
+    return;
+  }
+
   const newExam = {
     id: Date.now(),
     title,
@@ -1915,15 +1938,15 @@ function extractGraphicalOptionsFromPage(pageItems, pageCanvas, viewport, scale,
   const maxY = Math.max(...markers.map(m => m.y));
   if (maxY - minY > 22) return null;
 
-  // Verify no substantial option text sits on the same row between markers
+  // Verify no substantial option text sits in the option band [minY - 22, minY + 22] between markers
   let inlineTextLen = 0;
   for (const it of pageItems) {
-    if (Math.abs(it.y - minY) <= 14) {
+    if (it.y >= minY - 22 && it.y <= minY + 22) {
       const t = it.str.trim();
       if (t && !/^[1-4]\)$/.test(t)) inlineTextLen += t.length;
     }
   }
-  if (inlineTextLen > 12) return null;
+  if (inlineTextLen > 6) return null;
 
   // Crop each option box around the row
   markers.sort((a, b) => a.x - b.x);
@@ -1956,12 +1979,743 @@ function extractGraphicalOptionsFromPage(pageItems, pageCanvas, viewport, scale,
   return { optImages, stemBottomPdf: optTopPdf + 4 };
 }
 
+async function extractVectorRadicalsFromPage(page) {
+  const radicals = [];
+  try {
+    const ops = await page.getOperatorList();
+    let curM = [1, 0, 0, 1, 0, 0];
+    const stack = [];
+    const mul = (a, b) => [
+      a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
+      a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+      a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]
+    ];
+    for (let i = 0; i < ops.fnArray.length; i++) {
+      const fn = ops.fnArray[i];
+      const args = ops.argsArray[i];
+      if (fn === pdfjsLib.OPS.save) {
+        stack.push(curM);
+      } else if (fn === pdfjsLib.OPS.restore) {
+        curM = stack.pop() || [1, 0, 0, 1, 0, 0];
+      } else if (fn === pdfjsLib.OPS.transform && Array.isArray(args)) {
+        curM = mul(curM, args);
+      } else if (fn === pdfjsLib.OPS.constructPath && args && Array.isArray(args[1])) {
+        const coords = args[1];
+        const pts = coords.length / 2;
+        if (pts < 5 || pts > 20) continue;
+        let minX = 9e9, maxX = -9e9, minY = 9e9, maxY = -9e9;
+        for (let j = 0; j + 1 < coords.length; j += 2) {
+          const x = curM[0] * coords[j] + curM[2] * coords[j + 1] + curM[4];
+          const y = curM[1] * coords[j] + curM[3] * coords[j + 1] + curM[5];
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+        }
+        const w = maxX - minX, h = maxY - minY;
+        // Radical geometry: checkmark + overbar (wider than 10pt, height 8..55pt, not a full-page border)
+        if (w >= 10 && w <= 260 && h >= 8 && h <= 55) {
+          // Verify at least one point is near top-right (overbar) and one near bottom-left (checkmark dip)
+          let hasTopRight = false, hasBottomLeft = false;
+          for (let j = 0; j + 1 < coords.length; j += 2) {
+            const x = curM[0] * coords[j] + curM[2] * coords[j + 1] + curM[4];
+            const y = curM[1] * coords[j] + curM[3] * coords[j + 1] + curM[5];
+            if (x > maxX - w * 0.35 && y > maxY - h * 0.2) hasTopRight = true;
+            if (x < minX + w * 0.45 && y < minY + h * 0.35) hasBottomLeft = true;
+          }
+          if (hasTopRight && hasBottomLeft) {
+            radicals.push({ minX, maxX, minY, maxY, w, h, area: w * h });
+          }
+        }
+      }
+    }
+  } catch (e) {}
+  // Sort smallest-first so nested radicals resolve inside-out
+  radicals.sort((a, b) => a.area - b.area);
+  return radicals;
+}
+
+function applyVectorRadicalsToItems(items, radicals) {
+  if (!radicals || !radicals.length || !items || !items.length) return items;
+  let curItems = items.map(it => ({ ...it }));
+  for (const r of radicals) {
+    const inside = [];
+    const outside = [];
+    let rootIdxItem = null;
+    for (const it of curItems) {
+      const cx = it.x + (it.w || 4) / 2;
+      const cy = it.y + (it.h || 8) / 2;
+      // Check for cube/nth root index sitting just upper-left of radical checkmark
+      if (!rootIdxItem && (it.h || 10) < 8.5 && it.x >= r.minX - 7 && it.x <= r.minX + 5 && it.y >= r.minY + r.h * 0.4 && it.y <= r.maxY + 3 && /^\d+$/.test((it.str || '').trim())) {
+        rootIdxItem = it;
+        continue;
+      }
+      if (cx >= r.minX + 4 && cx <= r.maxX + 2.5 && cy >= r.minY - 2 && cy <= r.maxY + 2) {
+        inside.push(it);
+      } else {
+        outside.push(it);
+      }
+    }
+    if (inside.length > 0) {
+      const innerText = reconstructSpatialMath(inside, []);
+      const radStr = rootIdxItem ? `\\sqrt[${rootIdxItem.str.trim()}]{${innerText}}` : `\\sqrt{${innerText}}`;
+      const minIX = Math.min(...inside.map(i => i.x));
+      const maxIX = Math.max(...inside.map(i => i.x + (i.w || 6)));
+      const minIY = Math.min(...inside.map(i => i.y));
+      outside.push({ str: radStr, rawStr: radStr, x: r.minX, y: minIY, w: Math.max(r.w, maxIX - r.minX), h: 12, isCompositeMath: true });
+      curItems = outside;
+    }
+  }
+  return curItems;
+}
+
+function attachHatItems(items) {
+  const used = new Set();
+  const hats = items.filter((it, idx) => {
+    const s = (it.str || '').trim();
+    if (s === '\uF024' || s === '\\hat{}') { return true; }
+    return false;
+  });
+  if (!hats.length) return items;
+  const out = items.map(it => ({ ...it }));
+  for (let i = 0; i < out.length; i++) {
+    const s = (out[i].str || '').trim();
+    if (s !== '\uF024' && s !== '\\hat{}') continue;
+    const hCx = out[i].x + (out[i].w || 4) / 2;
+    let bestIdx = -1, bestDist = 999;
+    for (let j = 0; j < out.length; j++) {
+      if (i === j || used.has(j)) continue;
+      const bs = (out[j].str || '').trim();
+      if (!/^[ijk]$/i.test(bs)) continue;
+      const bCx = out[j].x + (out[j].w || 4) / 2;
+      const dy = out[i].y - out[j].y;
+      const dx = Math.abs(hCx - bCx);
+      if (dy >= 1.0 && dy <= 9.0 && dx <= 6.5 && dx < bestDist) {
+        bestDist = dx;
+        bestIdx = j;
+      }
+    }
+    if (bestIdx >= 0) {
+      out[bestIdx].str = '\\hat{' + out[bestIdx].str.trim() + '}';
+      used.add(i);
+    }
+  }
+  return out.filter((_, idx) => !used.has(idx));
+}
+
+function linearizeBaselineItems(items) {
+  if (!items || !items.length) return '';
+  const clean = attachHatItems(items).filter(it => (it.str || '').trim().length > 0);
+  if (!clean.length) return '';
+  clean.sort((a, b) => a.x - b.x || b.y - a.y);
+  const heights = clean.map(it => it.h || 10).filter(h => h > 4 && h < 18);
+  const baseH = heights.length ? Math.max(...heights) : 11;
+  // Estimate median baseline Y from normal-height items
+  const baseYs = clean.filter(it => (it.h || 11) >= baseH * 0.78 && (it.h || 11) <= 18).map(it => it.y).sort((a, b) => a - b);
+  const baseY = baseYs.length ? baseYs[Math.floor(baseYs.length / 2)] : clean[0].y;
+
+  // Never wrap \hat{} or \uF024 as a bare superscript; normalize stray \hat{}
+  let out = '';
+  for (let i = 0; i < clean.length; i++) {
+    const it = clean[i];
+    let t = it.str.trim();
+    const isHatToken = (t === '\uF024' || t === '\\hat{}');
+    const isOpToken = /^[=+\-*/<>]$/.test(t);
+    const isSmall = !it.isCompositeMath && !isHatToken && !isOpToken && (it.h || baseH) < baseH * 0.78 && t.length <= 8;
+    const dy = it.y - baseY;
+    if (isSmall && dy > 2.0 && out.length > 0 && !out.endsWith(' ')) {
+      out += '^{' + t.replace(/\s+/g, '') + '}';
+      continue;
+    }
+    if (isSmall && dy < -1.8 && out.length > 0 && !out.endsWith(' ')) {
+      out += '_{' + t.replace(/\s+/g, '') + '}';
+      continue;
+    }
+    if (isHatToken) continue;
+    if (out.length > 0 && !out.endsWith(' ') && !out.endsWith('{') && !/^[,.;:)\]]$/.test(t)) {
+      out += ' ';
+    }
+    out += t;
+  }
+  // Merge consecutive subscripts/superscripts repeatedly (e.g. _{X}_{X}_{X} -> _{XXX})
+  while (/_\{([^}]*)\}\s*_\{([^}]*)\}/.test(out)) {
+    out = out.replace(/_\{([^}]*)\}\s*_\{([^}]*)\}/g, '_{$1$2}');
+  }
+  while (/\^\{([^}]*)\}\s*\^\{([^}]*)\}/.test(out)) {
+    out = out.replace(/\^\{([^}]*)\}\s*\^\{([^}]*)\}/g, '^{$1 $2}');
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+function collapseTallBracketStacks(items) {
+  const bracketMap = {
+    '\uF0E6': '(', '\uF0E7': '|', '\uF0E8': '(', '\uF0E9': '[', '\uF0EA': '|', '\uF0EB': '[',
+    '\uF0F6': ')', '\uF0F7': '|', '\uF0F8': ')', '\uF0F9': ']', '\uF0FA': '|', '\uF0FB': ']',
+    '': '(', '': '(', '': '(', '': '[', '': '[', '': '[',
+    '': ')', '': ')', '': ')', '': ']', '': ']', '': ']'
+  };
+  const normBracket = (s) => bracketMap[s] || (/^[()\[\]|]$/.test(s) ? s : null);
+  const brItems = [];
+  const other = [];
+  for (const it of items) {
+    const t = (it.str || '').trim();
+    const mapped = normBracket(t);
+    if (mapped) brItems.push({ ...it, mapped, isPuaBracket: !!bracketMap[t] });
+    else other.push(it);
+  }
+  if (!brItems.length) return items;
+  // Cluster bracket pieces at the same X (within 3pt) and vertical span <= 60pt into one baseline bracket
+  brItems.sort((a, b) => a.x - b.x || b.y - a.y);
+  const clusters = [];
+  for (const b of brItems) {
+    const last = clusters[clusters.length - 1];
+    if (last && last.mapped === b.mapped && Math.abs(last.x - b.x) <= 3.0 && Math.abs(last.minY - b.y) <= 40) {
+      last.minY = Math.min(last.minY, b.y);
+      last.maxY = Math.max(last.maxY, b.y);
+      last.count++;
+    } else {
+      clusters.push({ x: b.x, minY: b.y, maxY: b.y, w: b.w || 5, mapped: b.mapped, isPuaBracket: b.isPuaBracket, count: 1 });
+    }
+  }
+  for (const c of clusters) {
+    const midY = (c.minY + c.maxY) / 2;
+    other.push({ str: c.mapped, rawStr: c.mapped, x: c.x, y: midY, w: c.w, h: 12, isTallBracket: (c.count >= 2 || c.isPuaBracket) });
+  }
+  return other;
+}
+
+function reconstructSpatialMath(items, radicals = [], midYOverride = null) {
+  if (!items || !items.length) return '';
+  let clean = collapseTallBracketStacks(attachHatItems(items)).filter(it => (it.str || '').trim().length > 0);
+  if (radicals && radicals.length) {
+    clean = applyVectorRadicalsToItems(clean, radicals);
+  }
+  if (!clean.length) return '';
+
+  // Estimate dominant baseline Y inside this expression box:
+  // Prefer explicit override (for stems), '=' operator, or '+ C' constant baseline (for integrals)
+  const eqItem = clean.find(it => (it.str || '').trim() === '=' || (it.str || '').trim() === '\uF03D');
+  const plusCItem = !eqItem ? clean.find(it => (it.str || '').trim() === 'C' && (it.h || 11) >= 9) : null;
+  const normalItems = clean.filter(it => (it.h || 11) >= 8.5 && (it.h || 11) <= 18 && !it.isTallBracket);
+  const ys = (normalItems.length ? normalItems : clean).map(it => it.y).sort((a, b) => a - b);
+  let midY = (midYOverride !== null) ? midYOverride : (eqItem ? eqItem.y : (plusCItem ? plusCItem.y : ys[Math.floor(ys.length / 2)]));
+  if (midYOverride === null && !eqItem && !plusCItem && ys.length >= 2 && (ys[ys.length - 1] - ys[0]) > 9.5) {
+    const avgMid = (ys[0] + ys[ys.length - 1]) / 2;
+    const hasNearAvg = ys.some(y => Math.abs(y - avgMid) <= 3.0);
+    if (!hasNearAvg) midY = avgMid;
+  }
+
+  // Check if there are clear upper (> midY + 2.8) and lower (< midY - 2.8) bands (stacked fraction)
+  const upper = clean.filter(it => it.y > midY + 2.8);
+  const lower = clean.filter(it => it.y < midY - 2.8);
+  if (!upper.length || !lower.length) {
+    return linearizeBaselineItems(clean);
+  }
+
+  // Keep small subscripts immediately following 'log' (e.g. log_e) on baseline instead of fraction denominator
+  const logItems = clean.filter(it => /\blog$/i.test((it.str || '').trim()));
+  const logSubs = new Set();
+  for (const lg of logItems) {
+    const lgRight = lg.x + (lg.w || 15);
+    for (const it of clean) {
+      if (it !== lg && (it.h || 11) < 8.5 && it.x >= lgRight - 1 && it.x <= lgRight + 4 && it.y < lg.y && it.y >= lg.y - 6) {
+        logSubs.add(it);
+      }
+    }
+  }
+
+  // Group into X-intervals of stacked fractions where upper & lower overlap in X (never merge \int into a fraction)
+  const baseline = clean.filter(it => logSubs.has(it) || /[\uF0F2∫]/.test((it.str || '').trim()) || (it.y >= midY - 2.8 && it.y <= midY + 2.8));
+  const fracItems = [...upper, ...lower].filter(it => !logSubs.has(it) && !/[\uF0F2∫]/.test((it.str || '').trim())).sort((a, b) => a.x - b.x);
+  const zones = [];
+  for (const it of fracItems) {
+    const x1 = it.x - 1, x2 = it.x + (it.w || 6) + 1;
+    const last = zones[zones.length - 1];
+    if (last && x1 <= last.x2 + 4) {
+      last.x1 = Math.min(last.x1, x1);
+      last.x2 = Math.max(last.x2, x2);
+      if (it.y > midY + 2.8) last.up.push(it);
+      else last.down.push(it);
+    } else {
+      zones.push({ x1, x2, up: it.y > midY + 2.8 ? [it] : [], down: it.y < midY - 2.8 ? [it] : [] });
+    }
+  }
+
+  // Keep only true stacked zones (have both up and down, and no normal baseline text inside their X span)
+  const validZones = zones.filter(z => {
+    if (!z.up.length || !z.down.length) return false;
+    const hasBaseInside = baseline.some(b => {
+      if (b.isTallBracket) return false;
+      const bx = b.x + (b.w || 4) / 2;
+      return bx >= z.x1 && bx <= z.x2 && (b.h || 11) >= 8.5;
+    });
+    return !hasBaseInside;
+  });
+
+  if (!validZones.length) {
+    return linearizeBaselineItems(clean);
+  }
+
+  // Emit left-to-right sequence interleaving baseline items and \frac{num}{den}
+  const tokens = [];
+  const usedInFrac = new Set();
+  validZones.forEach(z => {
+    z.up.forEach(it => usedInFrac.add(it));
+    z.down.forEach(it => usedInFrac.add(it));
+    const numStr = linearizeBaselineItems(z.up);
+    const denStr = linearizeBaselineItems(z.down);
+    tokens.push({ x: z.x1, text: `\\frac{${numStr}}{${denStr}}` });
+  });
+
+  // Remaining non-fraction items grouped by adjacency between zones
+  const rem = clean.filter(it => !usedInFrac.has(it)).sort((a, b) => a.x - b.x);
+  let curGroup = [];
+  const flushGroup = () => {
+    if (!curGroup.length) return;
+    tokens.push({ x: curGroup[0].x, text: linearizeBaselineItems(curGroup) });
+    curGroup = [];
+  };
+  for (const it of rem) {
+    const prevZone = validZones.find(z => curGroup.length && curGroup[0].x < z.x1 && it.x > z.x2);
+    if (prevZone) flushGroup();
+    curGroup.push(it);
+  }
+  flushGroup();
+
+  tokens.sort((a, b) => a.x - b.x);
+  return tokens.map(t => t.text).join(' ').replace(/\s+/g, ' ').trim();
+}
+
+function extractMatchTableFromItems(stemItems, optItems) {
+  const hasListHeader = stemItems.some(it => /List\s*-\s*I/i.test(it.str)) && stemItems.some(it => /List\s*-\s*II/i.test(it.str));
+  if (!hasListHeader) return null;
+  const list2Item = stemItems.find(it => /List\s*-\s*II/i.test(it.str));
+  const xSplit = list2Item ? (list2Item.x - 12) : 175;
+
+  // Group stemItems by Y rows (tolerance 4.5pt)
+  const rowsMap = [];
+  const sorted = [...stemItems].sort((a, b) => b.y - a.y || a.x - b.x);
+  for (const it of sorted) {
+    let row = rowsMap.find(r => Math.abs(r.y - it.y) <= 4.5);
+    if (!row) { row = { y: it.y, left: [], right: [] }; rowsMap.push(row); }
+    if (it.x < xSplit) row.left.push(it);
+    else row.right.push(it);
+  }
+
+  const introLines = [];
+  const tableRows = [];
+  let inTable = false;
+  for (const r of rowsMap) {
+    const lText = linearizeBaselineItems(r.left);
+    const rText = linearizeBaselineItems(r.right);
+    if (!inTable && /List\s*-\s*I/i.test(lText)) inTable = true;
+    if (!inTable) {
+      if (lText || rText) introLines.push((lText + ' ' + rText).trim());
+    } else if (lText || rText) {
+      tableRows.push([lText, rText]);
+    }
+  }
+  if (tableRows.length < 2) return null;
+
+  const headers = tableRows[0];
+  const bodyRows = tableRows.slice(1);
+  return {
+    introText: introLines.join(' ').replace(/^\d+\.\s*/, '').trim() || 'Match the following',
+    tableBlock: { type: 'TABLE', value: [headers, ...bodyRows] }
+  };
+}
+
+function extractSpatialQuestionData(pageItems, yTop, yBottom, qNum, radicals = []) {
+  const qItems = pageItems.filter(it => it.y <= yTop && it.y >= yBottom && (it.str || '').trim().length > 0);
+  if (!qItems.length) return null;
+
+  // Find option markers 1), 2), 3), 4) (or indented 1., 2., 3., 4. at x >= 70 like Q54)
+  const markers = [];
+  for (const it of qItems) {
+    const s = it.str.trim();
+    const m = s.match(/^([1-4])\)(?:\s|$)/) || (it.x >= 70 ? s.match(/^([1-4])\.\s+\S/) : null);
+    if (m) markers.push({ idx: parseInt(m[1]), x: it.x, y: it.y, w: 11 });
+  }
+  // Ensure 1..4 are present in order (or at least 1..4 unique)
+  const byIdx = {};
+  markers.forEach(m => { if (!byIdx[m.idx]) byIdx[m.idx] = m; });
+  const has4Markers = [1, 2, 3, 4].every(k => !!byIdx[k]);
+  if (!has4Markers) return null;
+
+  const orderedMarkers = [byIdx[1], byIdx[2], byIdx[3], byIdx[4]];
+  const maxOptY = Math.max(...orderedMarkers.map(m => m.y));
+  const minOptY = Math.min(...orderedMarkers.map(m => m.y));
+
+  // Group markers into horizontal rows (within 8pt)
+  const rows = [];
+  [...orderedMarkers].sort((a, b) => b.y - a.y || a.x - b.x).forEach(m => {
+    let r = rows.find(row => Math.abs(row.y - m.y) <= 8);
+    if (!r) { r = { y: m.y, cols: [] }; rows.push(r); }
+    r.cols.push(m);
+  });
+  rows.forEach(r => r.cols.sort((a, b) => a.x - b.x));
+
+  // Compute stemBottomY (above top option row)
+  const topRowY = rows[0].y;
+  // Check if there is an A B C D header row right above topRowY (Match-the-following options)
+  const abcdItems = qItems.filter(it => it.y > topRowY + 6 && it.y <= topRowY + 24 && /^[A-D]$/.test(it.str.trim()));
+  const stemBottomY = abcdItems.length >= 4 ? (topRowY + 24) : (topRowY + 18);
+
+  // Extract 2D boxes for each option 1..4
+  const optBoxes = [];
+  const optsText = ['', '', '', ''];
+  for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+    const r = rows[rIdx];
+    const rowYTop = (rIdx === 0) ? Math.min(yTop, topRowY + 15) : ((rows[rIdx - 1].y + r.y) / 2);
+    const rowYBot = (rIdx + 1 < rows.length) ? ((r.y + rows[rIdx + 1].y) / 2) : Math.max(yBottom + 2, r.y - 16);
+    for (let cIdx = 0; cIdx < r.cols.length; cIdx++) {
+      const m = r.cols[cIdx];
+      const xMin = m.x + m.w + 1;
+      const xMax = (cIdx + 1 < r.cols.length) ? (r.cols[cIdx + 1].x - 2) : 565;
+      optBoxes.push({ idx: m.idx, xMin, xMax, yBot: rowYBot, yTop: rowYTop });
+      const cellItems = qItems.filter(it =>
+        it.y <= rowYTop && it.y >= rowYBot &&
+        it.x >= m.x - 2 && it.x <= xMax &&
+        !(abcdItems.length >= 4 && it.y > topRowY + 6 && /^[A-D]$/.test(it.str.trim()))
+      ).map(it => {
+        // Only strip option marker prefix if this item starts at the marker's X position (never strip "1." from "1.5")
+        const cleanedStr = (Math.abs(it.x - m.x) <= 3) ? it.str.trim().replace(/^[1-4][\)\.]\s*/, '') : it.str.trim();
+        return cleanedStr ? { ...it, str: cleanedStr } : null;
+      }).filter(Boolean);
+      let cellText = reconstructSpatialMath(cellItems, radicals);
+      if (abcdItems.length >= 4 && cellText) {
+        const vals = cellText.split(/\s+/).filter(Boolean);
+        if (vals.length === 4) {
+          cellText = `A-${vals[0]}, B-${vals[1]}, C-${vals[2]}, D-${vals[3]}`;
+        }
+      }
+      optsText[m.idx - 1] = wrapInlineLatexCommands(normalizePdfMathGlyphs(cellText, ''));
+    }
+  }
+
+  // Extract stem items strictly above stemBottomY (attaching \hat{} across lines before grouping!)
+  const stemItems = attachHatItems(qItems.filter(it => it.y > stemBottomY));
+  const matchTable = extractMatchTableFromItems(stemItems, qItems);
+  let stemText = '';
+  if (matchTable) {
+    stemText = matchTable.introText;
+  } else {
+    // Reconstruct stem line-by-line, using 2D spatial fraction reconstruction on lines with integrals/stacked fractions
+    const sBands = [];
+    const sSorted = [...stemItems].sort((a, b) => b.y - a.y || a.x - b.x);
+    // Group into vertical bands where prose/baseline anchors sit >= 18pt apart (keeps stacked numerators/denominators with their integral line)
+    const proseAnchors = sSorted.filter(it =>
+      new RegExp('^' + qNum + '\\.').test((it.str || '').trim()) ||
+      ((it.h || 11) >= 10 && /[a-z]{3,}/i.test(it.str || '') && !/^(sin|cos|tan|cot|sec|cosec|log|dx|dt|is|if|then)$/i.test((it.str || '').trim()))
+    );
+    const bandYs = [];
+    for (const pa of proseAnchors) {
+      if (!bandYs.some(by => Math.abs(by - pa.y) <= 11)) bandYs.push(pa.y);
+    }
+    bandYs.sort((a, b) => b - a);
+    if (bandYs.length >= 1) {
+      const bands = bandYs.map(by => ({ baseY: by, items: [] }));
+      for (const it of sSorted) {
+        let best = bands[0], bestDist = 999;
+        for (const b of bands) {
+          const d = Math.abs(it.y - b.baseY);
+          if (d < bestDist) { bestDist = d; best = b; }
+        }
+        best.items.push(it);
+      }
+      stemText = bands.map(b => {
+        const hasIntegralOrStack = b.items.some(it => /[\uF0F2∫]/.test(it.str || '') || b.items.some(it2 => Math.abs(it2.y - b.baseY) > 6.5));
+        if (hasIntegralOrStack) {
+          return reconstructSpatialMath(b.items, radicals, b.baseY);
+        }
+        return linearizeBaselineItems(b.items);
+      }).join(' ');
+    } else {
+      const sLines = [];
+      for (const it of sSorted) {
+        let line = sLines.find(l => Math.abs(l.y - it.y) <= 5.5);
+        if (!line) { line = { y: it.y, items: [] }; sLines.push(line); }
+        line.items.push(it);
+      }
+      stemText = sLines.map(l => linearizeBaselineItems(l.items)).join(' ');
+    }
+    stemText = stemText.replace(new RegExp('^' + qNum + '\\.\\.*\\s*'), '').trim();
+    stemText = wrapInlineLatexCommands(normalizePdfMathGlyphs(stemText, ''));
+  }
+
+  return {
+    stemText,
+    opts: optsText,
+    tableBlock: matchTable ? matchTable.tableBlock : null,
+    optBoxes,
+    stemBottomY
+  };
+}
+
+const PUA_MATH_MAP = {
+  '\uF020': ' ', '\uF021': '!', '\uF024': '\\hat{}', '\uF025': '%', '\uF026': '&',
+  '\uF028': '(', '\uF029': ')', '\uF02A': '*', '\uF02B': '+', '\uF02C': ',', '\uF02D': '-',
+  '\uF02E': '.', '\uF02F': '/', '\uF03A': ':', '\uF03B': ';', '\uF03C': '<', '\uF03D': '=',
+  '\uF03E': '>', '\uF03F': '?', '\uF044': '\\Delta ', '\uF046': '\\Phi ', '\uF047': '\\Gamma ',
+  '\uF04C': '\\Lambda ', '\uF050': '\\Pi ', '\uF051': '\\Theta ', '\uF053': '\\Sigma ',
+  '\uF057': '\\Omega ', '\uF059': '\\Psi ', '\uF05E': '^', '\uF061': '\\alpha ', '\uF062': '\\beta ',
+  '\uF063': '\\chi ', '\uF064': '\\delta ', '\uF065': '\\varepsilon ', '\uF066': '\\phi ',
+  '\uF067': '\\gamma ', '\uF068': '\\eta ', '\uF069': '\\iota ', '\uF06B': '\\kappa ',
+  '\uF06C': '\\lambda ', '\uF06D': '\\mu ', '\uF06E': '\\nu ', '\uF070': '\\pi ',
+  '\uF071': '\\theta ', '\uF072': '\\rho ', '\uF073': '\\sigma ', '\uF074': '\\tau ',
+  '\uF075': '\\upsilon ', '\uF077': '\\omega ', '\uF078': '\\xi ', '\uF079': '\\psi ',
+  '\uF07A': '\\zeta ', '\uF0A3': '\\le ', '\uF0A5': '\\infty ', '\uF0B0': '^\\circ',
+  '\uF0B1': '\\pm ', '\uF0B3': '\\ge ', '\uF0B4': '\\times ', '\uF0B7': '\\cdot ',
+  '\uF0B8': '\\div ', '\uF0B9': '\\ne ', '\uF0BB': '\\rightleftharpoons ',
+  '\uF0D6': '\\sqrt ', '\uF0D9': ' \\wedge ', '\uF0DB': '\\rightleftharpoons ', '\uF083': ' \\rightleftharpoons ',
+  '\uF0DE': '\\Rightarrow ',
+  '\uF0E6': '(', '\uF0E7': '|', '\uF0E8': '(', '\uF0E9': '[', '\uF0EA': '|', '\uF0EB': '[',
+  '\uF0F2': '\\int ', '\uF0F6': ')', '\uF0F7': '|', '\uF0F8': ')', '\uF0F9': ']', '\uF0FA': '|', '\uF0FB': ']'
+};
+
+function normalizePdfMathGlyphs(str, fontFamily) {
+  if (!str) return '';
+  let out = '';
+  const isSymbolFont = fontFamily && /symbol|mt\s*extra|wingding/i.test(fontFamily);
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (PUA_MATH_MAP[ch] !== undefined) {
+      out += PUA_MATH_MAP[ch];
+    } else if (isSymbolFont && ch >= 'a' && ch <= 'z') {
+      const puaEquiv = String.fromCharCode(0xF000 + ch.charCodeAt(0));
+      out += (PUA_MATH_MAP[puaEquiv] !== undefined) ? PUA_MATH_MAP[puaEquiv] : ch;
+    } else if (isSymbolFont && ch >= 'A' && ch <= 'Z') {
+      const puaEquiv = String.fromCharCode(0xF000 + ch.charCodeAt(0));
+      out += (PUA_MATH_MAP[puaEquiv] !== undefined) ? PUA_MATH_MAP[puaEquiv] : ch;
+    } else {
+      out += ch;
+    }
+  }
+  // Map standard Unicode math/Greek characters to KaTeX-friendly LaTeX
+  out = out
+    .replace(/α/g, '\\alpha ').replace(/β/g, '\\beta ').replace(/γ/g, '\\gamma ')
+    .replace(/δ/g, '\\delta ').replace(/θ/g, '\\theta ').replace(/λ/g, '\\lambda ')
+    .replace(/μ/g, '\\mu ').replace(/π/g, '\\pi ').replace(/σ/g, '\\sigma ')
+    .replace(/τ/g, '\\tau ').replace(/Δ/g, '\\Delta ').replace(/Ω/g, '\\Omega ')
+    .replace(/∫/g, '\\int ').replace(/√/g, '\\sqrt ').replace(/×/g, '\\times ')
+    .replace(/±/g, '\\pm ').replace(/≤/g, '\\le ').replace(/≥/g, '\\ge ')
+    .replace(/≠/g, '\\ne ').replace(/∞/g, '\\infty ').replace(/⇌/g, '\\rightleftharpoons ');
+  // Normalize \hat{} when placed after i/j/k (as in Word Equation PDFs) or before i/j/k
+  out = out.replace(/([ijk])\s*\\hat\{\}/g, '\\hat{$1}');
+  out = out.replace(/\\hat\{\}\s*([ijk])/g, '\\hat{$1}');
+  return out;
+}
+
+function wrapInlineLatexCommands(str) {
+  if (!str || /\$/.test(str)) return str;
+  let safe = str
+    .replace(/\^\{([^}]*)\}\s*\^\{([^}]*)\}/g, '^{$1 $2}')
+    .replace(/_\{([^}]*)\}\s*_\{([^}]*)\}/g, '_{$1$2}')
+    .replace(/(^|\s)(\^\{[^}]+\}|_\{[^}]+\})/g, '$1{}$2');
+  const nestedBrace = '(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\})*';
+  const braceAtom = `(?:\\{${nestedBrace}\\}|[A-Za-z0-9()\\\\^_])`;
+  const wrapNonFrac = (seg) => {
+    const re = new RegExp(`(?:${braceAtom}+(?:\\s*[+\\-=*/<>]\\s*${braceAtom}+)*)?(?:\\\\[a-zA-Z]+(?:\\[(?:[^\\]]*)\\])?(?:\\{${nestedBrace}\\})?|\\{\\}\\^\\{[^}]+\\}|\\{\\}_\\{[^}]+\\}|\\^\\{[^}]+\\}|_\\{[^}]+\\})(?:${braceAtom}|\\s*[+\\-=*/<>]\\s*${braceAtom}+)*`, 'g');
+    return seg.replace(re, (m) => {
+      const trimmed = m.trim();
+      if (!trimmed) return m;
+      return m.replace(trimmed, '$' + trimmed + '$');
+    });
+  };
+  if (/\\frac\{/.test(safe)) {
+    const fracExpr = `(?:\\\\sqrt(?:\\[[^\\]]*\\])?\\{\\\\frac\\{${nestedBrace}\\}\\{${nestedBrace}\\}\\}|\\\\frac\\{${nestedBrace}\\}\\{${nestedBrace}\\})`;
+    const fracRe = new RegExp(`(?:(?:[A-Za-z0-9()\\\\^_]|\\{${nestedBrace}\\})+\\s*=\\s*)?${fracExpr}(?:\\s*[+\\-=*/.,·×]\\s*(?:${fracExpr}|(?:[A-Za-z0-9()\\\\^_]|\\{${nestedBrace}\\})+))*(?:\\s*\\([^)]*\\))?`, 'g');
+    safe = safe.replace(fracRe, m => {
+      const t = m.trim();
+      return t ? m.replace(t, '$' + t + '$') : m;
+    });
+    // Also wrap any remaining unwrapped LaTeX commands (e.g. \sqrt{3} in Q23) outside already-wrapped $...$
+    return safe.split(/(\$[^$]+\$)/g).map((part, idx) => (idx % 2 === 1) ? part : wrapNonFrac(part)).join('');
+  }
+  return wrapNonFrac(safe);
+}
+
+function extractDiagramOnlyFromQuestionRegion(pageItems, pageCanvas, viewport, scale, yTop, yBottom, optBoxes = []) {
+  const pxTop = Math.max(0, Math.floor(viewport.height - yTop * scale));
+  const pxBottom = Math.min(pageCanvas.height, Math.ceil(viewport.height - yBottom * scale));
+  const regionH = pxBottom - pxTop;
+  if (regionH < 36) return null;
+
+  // Mask out outer page frame, option boxes, and all text item boxes on a scratch canvas
+  const w = pageCanvas.width;
+  const scratch = document.createElement('canvas');
+  scratch.width = w;
+  scratch.height = regionH;
+  const ctx = scratch.getContext('2d');
+  ctx.drawImage(pageCanvas, 0, pxTop, w, regionH, 0, 0, w, regionH);
+
+  // Erase outer decorative page double-border (left/right margin rules sit around 42-58pt)
+  const borderPadX = Math.floor(62 * scale);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, borderPadX, regionH);
+  ctx.fillRect(w - borderPadX, 0, borderPadX, regionH);
+
+  // Erase option-region boxes so option text/bars never contaminate diagrams (e.g. Q45)
+  for (const ob of (optBoxes || [])) {
+    const ox1 = Math.max(0, Math.floor((ob.xMin - 16) * scale));
+    const ox2 = Math.min(w, Math.ceil(ob.xMax * scale));
+    const oy1 = Math.max(0, Math.floor(viewport.height - ob.yTop * scale) - pxTop);
+    const oy2 = Math.min(regionH, Math.ceil(viewport.height - ob.yBot * scale) - pxTop);
+    if (ox2 > ox1 && oy2 > oy1) ctx.fillRect(ox1, oy1, ox2 - ox1, oy2 - oy1);
+  }
+
+  // Erase every text item bounding box so only non-text drawings/diagrams remain
+  for (const it of pageItems) {
+    if (it.y <= yTop + 4 && it.y >= yBottom - 4 && it.str && it.str.trim()) {
+      const tx = Math.max(0, Math.floor(it.x * scale) - 3);
+      const tw = Math.ceil((it.w || it.str.length * 6) * scale) + 6;
+      const th = Math.ceil((it.h || 11) * scale) + 6;
+      const ty = Math.max(0, Math.floor(viewport.height - (it.y + (it.h || 10)) * scale) - pxTop - 2);
+      ctx.fillRect(tx, ty, tw, th);
+    }
+  }
+
+  // Connected-component analysis on a 3px grid to reject 1D math strokes (fraction bars/brackets)
+  const data = ctx.getImageData(0, 0, w, regionH).data;
+  const cell = 3;
+  const gw = Math.ceil(w / cell);
+  const gh = Math.ceil(regionH / cell);
+  const grid = new Uint8Array(gw * gh);
+  const cellDark = new Uint16Array(gw * gh);
+
+  for (let y = 0; y < regionH; y++) {
+    const rowOff = y * w * 4;
+    const gy = (y / cell) | 0;
+    for (let x = borderPadX; x < w - borderPadX; x++) {
+      const i = rowOff + x * 4;
+      if (data[i] < 235 || data[i + 1] < 235 || data[i + 2] < 235) {
+        const gi = gy * gw + ((x / cell) | 0);
+        grid[gi] = 1;
+        cellDark[gi]++;
+      }
+    }
+  }
+
+  const visited = new Uint8Array(gw * gh);
+  const comps = [];
+  const queue = [];
+  for (let gy = 0; gy < gh; gy++) {
+    for (let gx = 0; gx < gw; gx++) {
+      const start = gy * gw + gx;
+      if (!grid[start] || visited[start]) continue;
+      visited[start] = 1;
+      queue.length = 0;
+      queue.push(start);
+      let cMinX = gx, cMaxX = gx, cMinY = gy, cMaxY = gy, cDark = 0;
+      let head = 0;
+      while (head < queue.length) {
+        const cur = queue[head++];
+        cDark += cellDark[cur];
+        const cx = cur % gw, cy = (cur / gw) | 0;
+        if (cx < cMinX) cMinX = cx; if (cx > cMaxX) cMaxX = cx;
+        if (cy < cMinY) cMinY = cy; if (cy > cMaxY) cMaxY = cy;
+        for (let dy = -2; dy <= 2; dy++) {
+          const ny = cy + dy;
+          if (ny < 0 || ny >= gh) continue;
+          for (let dx = -2; dx <= 2; dx++) {
+            const nx = cx + dx;
+            if (nx < 0 || nx >= gw) continue;
+            const ni = ny * gw + nx;
+            if (grid[ni] && !visited[ni]) {
+              visited[ni] = 1;
+              queue.push(ni);
+            }
+          }
+        }
+      }
+      const pw = (cMaxX - cMinX + 1) * cell;
+      const ph = (cMaxY - cMinY + 1) * cell;
+      // Filter out 1D horizontal/vertical lines, fraction bars, and tiny math glyphs
+      if (cDark >= 90 && pw >= 24 && ph >= 18) {
+        comps.push({
+          x1: cMinX * cell, x2: (cMaxX + 1) * cell - 1,
+          y1: cMinY * cell, y2: (cMaxY + 1) * cell - 1,
+          dark: cDark
+        });
+      }
+    }
+  }
+
+  if (!comps.length) return null;
+  let minX = w, maxX = -1, minY = regionH, maxY = -1, darkCount = 0;
+  for (const c of comps) {
+    darkCount += c.dark;
+    if (c.x1 < minX) minX = c.x1;
+    if (c.x2 > maxX) maxX = c.x2;
+    if (c.y1 < minY) minY = c.y1;
+    if (c.y2 > maxY) maxY = c.y2;
+  }
+
+  const diagW = maxX - minX + 1;
+  const diagH = maxY - minY + 1;
+  if (darkCount < 220 || diagW < 55 || diagH < 32) return null;
+  if (diagH < 50 && diagW > 220 && (darkCount / (diagW * diagH)) < 0.04) return null;
+
+  // Identify prose stem lines strictly ABOVE option boxes (prevents Q28 option text from clamping out the diagram!)
+  const minOptTopY = (optBoxes && optBoxes.length) ? Math.max(...optBoxes.map(ob => ob.yTop)) : (yBottom + 14);
+  const proseYs = pageItems.filter(it => {
+    if (it.y > yTop || it.y < minOptTopY) return false;
+    const inOpt = (optBoxes || []).some(ob => it.x >= ob.xMin - 18 && it.x <= ob.xMax && it.y >= ob.yBot && it.y <= ob.yTop);
+    return !inOpt && (it.str || '').trim().length >= 16 && /[a-z]{3,}\s+[a-z]{2,}/i.test(it.str);
+  }).map(it => it.y);
+  const lowestStemProseY = proseYs.length ? Math.min(...proseYs) : (yTop + 20);
+  const safeMaxY = yBottom + 14;
+
+  // Expand bounding box to include nearby short diagram/axis/circuit labels (outside option boxes & prose lines)
+  const labelPad = Math.ceil(18 * scale);
+  for (const it of pageItems) {
+    const s = (it.str || '').trim();
+    if (!s || s.length > 10 || (/\s/.test(s) && s.length > 6) || /^\d+[.)]\s*$/.test(s)) continue;
+    if (it.y >= lowestStemProseY - 2 || it.y <= safeMaxY) continue;
+    const inOptBox = (optBoxes || []).some(ob => it.x >= ob.xMin - 18 && it.x <= ob.xMax && it.y >= ob.yBot && it.y <= ob.yTop);
+    if (inOptBox) continue;
+    if (it.y <= yTop + 2 && it.y >= safeMaxY) {
+      const tx1 = Math.max(borderPadX, Math.floor(it.x * scale));
+      const tx2 = Math.min(w - borderPadX, Math.ceil((it.x + (it.w || s.length * 6)) * scale));
+      const ty1 = Math.max(0, Math.floor(viewport.height - (it.y + (it.h || 10)) * scale) - pxTop);
+      const ty2 = Math.min(regionH - 1, Math.ceil(viewport.height - it.y * scale) - pxTop);
+      if (tx2 >= minX - labelPad && tx1 <= maxX + labelPad && ty2 >= minY - labelPad && ty1 <= maxY + labelPad) {
+        if (tx1 < minX) minX = tx1;
+        if (tx2 > maxX) maxX = tx2;
+        if (ty1 < minY) minY = ty1;
+        if (ty2 > maxY) maxY = ty2;
+      }
+    }
+  }
+
+  const finalW = maxX - minX + 1;
+  const finalH = maxY - minY + 1;
+  // Crop the ORIGINAL unmasked pageCanvas at that exact diagram bounding box (+6px padding), clamped away from prose
+  const cropX = Math.max(borderPadX, minX - 6);
+  const proseFloorPx = proseYs.length ? Math.ceil(viewport.height - (lowestStemProseY - 2) * scale) : 0;
+  const nextCeilPx = Math.floor(viewport.height - (yBottom + 13) * scale);
+  const cropY = Math.max(proseFloorPx, Math.max(0, pxTop + minY - 6));
+  const cropBottom = Math.min(nextCeilPx, Math.min(pageCanvas.height, pxTop + maxY + 6));
+  const cropW = Math.min(w - cropX - borderPadX, finalW + 12);
+  const cropH = cropBottom - cropY;
+  if (cropW < 40 || cropH < 28) return null;
+
+  const out = document.createElement('canvas');
+  out.width = cropW;
+  out.height = cropH;
+  const outCtx = out.getContext('2d');
+  outCtx.fillStyle = '#ffffff';
+  outCtx.fillRect(0, 0, cropW, cropH);
+  outCtx.drawImage(pageCanvas, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+  return out.toDataURL('image/png');
+}
+
 async function parsePdfDocument(arrayBuffer) {
   let fullText = '';
   let extractedImages = extractImagesFromPdf(arrayBuffer) || [];
   const pageDataList = [];
-  const questionCroppedImages = {};
+  const diagramCroppedImages = {};
   const optionCroppedImages = {};
+  const questionSourcePages = {};
+  const spatialQuestionMap = {};
 
   if (window.pdfjsLib) {
     try {
@@ -1969,47 +2723,71 @@ async function parsePdfDocument(arrayBuffer) {
       for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
         const page = await pdf.getPage(pageNum);
         const textContent = await page.getTextContent();
-        let lastY = null;
-        let currentLine = '';
-        let currentLineY = null;
-        const pageLines = [];
-        const pageItems = [];
-
-        for (const item of textContent.items) {
+        const styles = textContent.styles || {};
+        const rawItems = textContent.items.map(item => {
           const itemY = item.transform[5];
           const itemX = item.transform[4];
-          pageItems.push({ str: item.str, x: itemX, y: itemY, w: item.width || 0 });
-          if (lastY !== null && Math.abs(itemY - lastY) > 5) {
-            if (currentLine.trim()) {
-              pageLines.push({ text: currentLine.trim(), y: currentLineY });
+          const itemH = Math.abs(item.transform[3]) || item.height || 10;
+          const fontInfo = styles[item.fontName] || {};
+          const normStr = normalizePdfMathGlyphs(item.str, fontInfo.fontFamily || '');
+          return { str: normStr, rawStr: item.str, x: itemX, y: itemY, w: item.width || 0, h: itemH };
+        });
+
+        // Sort top-to-bottom, then left-to-right, and group into coordinate lines
+        const sorted = [...rawItems].sort((a, b) => (Math.abs(b.y - a.y) > 4.5) ? (b.y - a.y) : (a.x - b.x));
+        const pageLines = [];
+        let curLineItems = [];
+        let curLineY = null;
+
+        const flushLine = () => {
+          if (!curLineItems.length) return;
+          curLineItems.sort((a, b) => a.x - b.x);
+          const heights = curLineItems.map(it => it.h).filter(h => h > 4);
+          const baseH = heights.length ? Math.max(...heights) : 10;
+          let lineText = '';
+          for (const it of curLineItems) {
+            const t = it.str;
+            if (!t) continue;
+            if (it.h < baseH * 0.78 && t.trim().length > 0 && t.trim().length <= 8) {
+              if (it.y > curLineY + 2) {
+                lineText += '^{' + t.trim() + '}';
+                continue;
+              } else if (it.y < curLineY - 2) {
+                lineText += '_{' + t.trim() + '}';
+                continue;
+              }
             }
-            currentLine = item.str;
-            currentLineY = itemY;
-          } else {
-            if (currentLine.length > 0 && !currentLine.endsWith(' ') && !item.str.startsWith(' ')) {
-              currentLine += ' ';
+            if (lineText.length > 0 && !lineText.endsWith(' ') && !t.startsWith(' ')) {
+              lineText += ' ';
             }
-            currentLine += item.str;
-            if (currentLineY === null) currentLineY = itemY;
+            lineText += t;
           }
-          lastY = itemY;
+          const cleaned = lineText.replace(/\s+/g, ' ').trim();
+          if (cleaned) pageLines.push({ text: cleaned, y: curLineY });
+        };
+
+        for (const it of sorted) {
+          if (curLineY !== null && Math.abs(it.y - curLineY) > 5.5) {
+            flushLine();
+            curLineItems = [it];
+            curLineY = it.y;
+          } else {
+            curLineItems.push(it);
+            if (curLineY === null) curLineY = it.y;
+          }
         }
-        if (currentLine.trim()) {
-          pageLines.push({ text: currentLine.trim(), y: currentLineY });
-        }
+        flushLine();
 
         const pageStr = pageLines.map(l => l.text).join('\n');
         fullText += pageStr + '\n\n';
-        pageDataList.push({ pageNum, page, pageLines, pageItems });
+        const radicals = await extractVectorRadicalsFromPage(page);
+        pageDataList.push({ pageNum, page, pageLines, pageItems: rawItems, radicals });
       }
 
-      // Detect Equation-Editor / Symbol-font PDFs (e.g., JEE/Mains Maths/Physics/Chemistry)
-      const hasGarbledMath = /[\uE000-\uF8FF\uFFFD]/.test(fullText);
+      // Coordinate-based diagram & graphical-option isolation (ONLY crops actual diagrams/structures, NOT full questions!)
       const hasDotQuestions = /^\s*(?:Q(?:uestion)?[\.\s]*)?\d+\.\s+\S/m.test(fullText);
-      const hasNumericOpts = /(?:^|\s)1\)\s*\S+.*(?:^|\s)2\)/m.test(fullText);
-
-      if (hasDotQuestions && (hasGarbledMath || hasNumericOpts)) {
-        const scale = 1.15;
+      if (hasDotQuestions) {
+        const scale = 1.5;
         const renderedCache = {};
         const getRenderedPage = async (pInfo) => {
           if (renderedCache[pInfo.pageNum]) return renderedCache[pInfo.pageNum];
@@ -2023,20 +2801,45 @@ async function parsePdfDocument(arrayBuffer) {
           return renderedCache[pInfo.pageNum];
         };
 
-        // Pre-compute question anchors per page
         for (const pInfo of pageDataList) {
           const anchors = [];
           let stopY = null;
+          let sawOptInCur = false;
           for (const line of pInfo.pageLines) {
             if (/^(?:KEYS|Answer\s*Key)\b/i.test(line.text)) {
               if (stopY === null) stopY = line.y;
               continue;
             }
-            const qm = line.text.match(/^(?:Q(?:uestion)?[\.\s]*)?(\d+)\.(?:\s+.*)?$/i);
+            if (/^[1-4]\)/.test(line.text)) sawOptInCur = true;
+            // Match question start even if a superscript item (like v=-1 in Q43) floated slightly above the line
+            const qm = line.text.match(/^(?:\^\{[^}]+\}\s*)?(?:Q(?:uestion)?[\.\s]*)?(\d+)\.(?:\s+.*)?$/i);
             if (qm) {
               const qNum = parseInt(qm[1]);
+              const lastQ = anchors.length ? anchors[anchors.length - 1].qNum : 0;
+              // Skip option-like 1./2./3./4. continuations when inside a higher-numbered question
+              if (qNum >= 1 && qNum <= 4 && lastQ > 4 && qNum !== lastQ + 1) continue;
               if (qNum >= 1 && qNum <= 300) {
                 anchors.push({ qNum, y: line.y });
+                sawOptInCur = false;
+                if (!questionSourcePages[qNum]) questionSourcePages[qNum] = [];
+                if (!questionSourcePages[qNum].includes(pInfo.pageNum)) questionSourcePages[qNum].push(pInfo.pageNum);
+              }
+            }
+          }
+          // Fallback: check strict left-margin rawItems (x <= 65) in case a floating superscript broke the line (e.g. 43..)
+          for (const it of pInfo.pageItems) {
+            if (it.x <= 65 && (!stopY || it.y > stopY)) {
+              const rm = (it.str || '').trim().match(/^(\d+)\.\.?(?:\s|$)/);
+              if (rm) {
+                const qNum = parseInt(rm[1]);
+                if (qNum >= 1 && qNum <= 300 && !anchors.some(a => a.qNum === qNum && Math.abs(a.y - it.y) < 12)) {
+                  const hasHigherAbove = anchors.some(a => a.y > it.y && a.qNum > 4 && qNum <= 4);
+                  if (!hasHigherAbove) {
+                    anchors.push({ qNum, y: it.y });
+                    if (!questionSourcePages[qNum]) questionSourcePages[qNum] = [];
+                    if (!questionSourcePages[qNum].includes(pInfo.pageNum)) questionSourcePages[qNum].push(pInfo.pageNum);
+                  }
+                }
               }
             }
           }
@@ -2045,92 +2848,99 @@ async function parsePdfDocument(arrayBuffer) {
           pInfo.stopY = stopY;
         }
 
+        // Second pass: coordinate-aware spatial math & table reconstruction (including cross-page continuations)
+        for (let pIdx = 0; pIdx < pageDataList.length; pIdx++) {
+          const pInfo = pageDataList[pIdx];
+          const anchors = pInfo.anchors || [];
+          for (let idx = 0; idx < anchors.length; idx++) {
+            const cur = anchors[idx];
+            const prev = anchors[idx - 1];
+            const next = anchors[idx + 1];
+            // Allow +12pt above cur.y only when this question contains an integral (tall numerators like Q23), otherwise +7pt
+            const hasIntAbove = pInfo.pageItems.some(it => /[\uF0F2∫]/.test(it.str || '') && it.y <= cur.y + 12 && it.y >= cur.y - 8);
+            const topPad = hasIntAbove ? 12 : 7;
+            const pdfTopY = prev ? Math.min(prev.y - 8, cur.y + topPad) : (cur.y + topPad);
+            let pdfBottomY = next ? (next.y + 7) : (pInfo.stopY ? (pInfo.stopY + 10) : 42);
+            if (pInfo.stopY && next && pInfo.stopY < cur.y && pInfo.stopY > next.y) {
+              pdfBottomY = pInfo.stopY + 10;
+            }
+            let sp = extractSpatialQuestionData(pInfo.pageItems, pdfTopY, pdfBottomY, cur.qNum, pInfo.radicals || []);
+            if (!sp && idx === anchors.length - 1 && (!pInfo.stopY || pInfo.stopY < 42) && (pIdx + 1 < pageDataList.length)) {
+              const nextP = pageDataList[pIdx + 1];
+              const nextStop = (nextP.anchors && nextP.anchors.length) ? (nextP.anchors[0].y + 7) : 42;
+              const contItems = nextP.pageItems.filter(it => it.y > nextStop && !/^(?:KEYS|Answer\s*Key|SR\s+MATHS|SR\s+PHYSICS|SR\s+CHEMISTRY)/i.test((it.str || '').trim())).map(it => ({ ...it, y: it.y - 900 }));
+              const contRadicals = (nextP.radicals || []).filter(r => r.minY > nextStop).map(r => ({ ...r, minY: r.minY - 900, maxY: r.maxY - 900 }));
+              if (contItems.length) {
+                const curItems = pInfo.pageItems.filter(it => it.y <= pdfTopY && it.y >= pdfBottomY);
+                const curRadicals = (pInfo.radicals || []).filter(r => r.maxY <= pdfTopY && r.minY >= pdfBottomY);
+                sp = extractSpatialQuestionData([...curItems, ...contItems], pdfTopY, -900, cur.qNum, [...curRadicals, ...contRadicals]);
+              }
+            }
+            if (sp) {
+              cur.spatial = sp;
+              spatialQuestionMap[cur.qNum] = sp;
+            }
+          }
+        }
+
         for (let pIdx = 0; pIdx < pageDataList.length; pIdx++) {
           const pInfo = pageDataList[pIdx];
           const anchors = pInfo.anchors;
           if (!anchors || anchors.length === 0) continue;
 
+          // Check if page has any embedded image XObjects OR vector constructPath operators before rendering
+          let hasGraphicsOnPage = false;
+          try {
+            const ops = await pInfo.page.getOperatorList();
+            let pathOps = 0;
+            for (let k = 0; k < ops.fnArray.length; k++) {
+              const fn = ops.fnArray[k];
+              if (fn === pdfjsLib.OPS.paintImageXObject || fn === pdfjsLib.OPS.paintInlineImageXObject) {
+                hasGraphicsOnPage = true;
+                break;
+              }
+              if (fn === pdfjsLib.OPS.constructPath) pathOps++;
+            }
+            if (pathOps > 12) hasGraphicsOnPage = true;
+          } catch (e) { hasGraphicsOnPage = true; }
+
+          if (!hasGraphicsOnPage) continue;
           const { canvas, viewport } = await getRenderedPage(pInfo);
 
           for (let idx = 0; idx < anchors.length; idx++) {
             const cur = anchors[idx];
+            const prev = anchors[idx - 1];
             const next = anchors[idx + 1];
-            const pdfTopY = cur.y + 16;
-            let pdfBottomY = next ? (next.y + 14) : (pInfo.stopY ? (pInfo.stopY + 10) : 42);
+            // Allow +12pt above cur.y only when this question contains an integral (tall numerators like Q23), otherwise +7pt
+            const hasIntAbove = pInfo.pageItems.some(it => /[\uF0F2∫]/.test(it.str || '') && it.y <= cur.y + 12 && it.y >= cur.y - 8);
+            const topPad = hasIntAbove ? 12 : 7;
+            const pdfTopY = prev ? Math.min(prev.y - 8, cur.y + topPad) : (cur.y + topPad);
+            let pdfBottomY = next ? (next.y + 7) : (pInfo.stopY ? (pInfo.stopY + 10) : 42);
             if (pInfo.stopY && next && pInfo.stopY < cur.y && pInfo.stopY > next.y) {
               pdfBottomY = pInfo.stopY + 10;
             }
 
-            // Detect graphical answer options (e.g., Q60 chemical structures)
+            // 1. Detect graphical answer options (e.g. Q60 4 chemical structures)
             const gfxOpts = extractGraphicalOptionsFromPage(pInfo.pageItems, canvas, viewport, scale, pdfTopY, pdfBottomY);
             if (gfxOpts && gfxOpts.optImages) {
               optionCroppedImages[cur.qNum] = gfxOpts.optImages;
               pdfBottomY = Math.max(pdfBottomY, gfxOpts.stemBottomPdf);
             }
 
-            const pxTop = Math.max(0, Math.floor(viewport.height - pdfTopY * scale));
-            const pxBottom = Math.min(canvas.height, Math.ceil(viewport.height - pdfBottomY * scale));
-            const cropH = pxBottom - pxTop;
-            let qCanvas = null;
-            if (cropH >= 35) {
-              const rawCanvas = document.createElement('canvas');
-              rawCanvas.width = canvas.width;
-              rawCanvas.height = cropH;
-              const rawCtx = rawCanvas.getContext('2d');
-              rawCtx.fillStyle = '#ffffff';
-              rawCtx.fillRect(0, 0, rawCanvas.width, rawCanvas.height);
-              rawCtx.drawImage(canvas, 0, pxTop, canvas.width, cropH, 0, 0, canvas.width, cropH);
-              qCanvas = trimCanvasVertical(rawCanvas, 8);
-            }
-
-            // Cross-page continuation stitching (e.g., Q23, Q32, Q62) - skip if next page is an Answer Key page
-            if (idx === anchors.length - 1 && !pInfo.stopY && pIdx + 1 < pageDataList.length) {
-              const nextPInfo = pageDataList[pIdx + 1];
-              const nextFirstAnchor = (nextPInfo.anchors && nextPInfo.anchors.length > 0) ? nextPInfo.anchors[0] : null;
-              const nextIsKeysPage = !nextFirstAnchor && nextPInfo.pageLines.some(l => /^(?:KEYS|Answer\s*Key)\b/i.test(l.text));
-              if (!nextIsKeysPage) {
-                const nextLimitY = nextFirstAnchor ? (nextFirstAnchor.y + 12) : (nextPInfo.stopY ? nextPInfo.stopY + 10 : 42);
-                const contLines = nextPInfo.pageLines.filter(l =>
-                  l.y > nextLimitY &&
-                  l.y < 795 &&
-                  !/^\d{1,3}$/.test(l.text) &&
-                  !/^(?:KEYS|Answer\s*Key|SR\s+(?:MATHS|PHYSICS|CHEMISTRY))\b/i.test(l.text)
-                );
-                if (contLines.length > 0) {
-                  const contTopY = Math.max(...contLines.map(l => l.y)) + 16;
-                  const contBottomY = nextLimitY;
-                  const nextRend = await getRenderedPage(nextPInfo);
-                  const nPxTop = Math.max(0, Math.floor(nextRend.viewport.height - contTopY * scale));
-                  const nPxBottom = Math.min(nextRend.canvas.height, Math.ceil(nextRend.viewport.height - contBottomY * scale));
-                  const nCropH = nPxBottom - nPxTop;
-                  if (nCropH >= 24) {
-                    const contRaw = document.createElement('canvas');
-                    contRaw.width = nextRend.canvas.width;
-                    contRaw.height = nCropH;
-                    const contCtx = contRaw.getContext('2d');
-                    contCtx.fillStyle = '#ffffff';
-                    contCtx.fillRect(0, 0, contRaw.width, contRaw.height);
-                    contCtx.drawImage(nextRend.canvas, 0, nPxTop, nextRend.canvas.width, nCropH, 0, 0, nextRend.canvas.width, nCropH);
-                    const contTrimmed = trimCanvasVertical(contRaw, 8);
-                    qCanvas = qCanvas ? stitchCanvasesVertical(qCanvas, contTrimmed) : contTrimmed;
-                  }
-                }
-              }
-            }
-
-            if (qCanvas && qCanvas.height >= 40) {
-              const imgUrl = qCanvas.toDataURL('image/jpeg', 0.65);
-              questionCroppedImages[cur.qNum] = imgUrl;
-              extractedImages.push(imgUrl);
+            // 2. Isolate ONLY non-text diagram/circuit/graph bounding box inside this question
+            const optBoxes = cur.spatial ? cur.spatial.optBoxes : [];
+            const diagUrl = extractDiagramOnlyFromQuestionRegion(pInfo.pageItems, canvas, viewport, scale, pdfTopY, pdfBottomY, optBoxes);
+            if (diagUrl && !optionCroppedImages[cur.qNum]) {
+              diagramCroppedImages[cur.qNum] = diagUrl;
             }
           }
         }
       }
 
-      if (Object.keys(questionCroppedImages).length > 0) {
-        extractedImages = Object.keys(questionCroppedImages)
+      if (Object.keys(diagramCroppedImages).length > 0) {
+        extractedImages = Object.keys(diagramCroppedImages)
           .sort((a, b) => parseInt(a) - parseInt(b))
-          .map(k => questionCroppedImages[k]);
+          .map(k => diagramCroppedImages[k]);
       }
 
       // If document is a scanned PDF (minimal selectable text and no embedded images), render pages to canvas
@@ -2151,18 +2961,21 @@ async function parsePdfDocument(arrayBuffer) {
     }
   }
 
-  const questions = parseQuestionsFromTextAndImages(fullText, extractedImages, questionCroppedImages, optionCroppedImages);
-  return { text: fullText, images: extractedImages, questions: questions };
+  const questions = parseQuestionsFromTextAndImages(fullText, extractedImages, diagramCroppedImages, optionCroppedImages, questionSourcePages, spatialQuestionMap);
+  return { text: fullText, images: extractedImages, questions: questions, diagnosticReport: generateExtractionDiagnosticReport(questions) };
 }
 
-function parseQuestionsFromTextAndImages(text, extractedImages = [], questionCroppedImages = {}, optionCroppedImages = {}) {
+function parseQuestionsFromTextAndImages(text, extractedImages = [], diagramCroppedImages = {}, optionCroppedImages = {}, questionSourcePages = {}, spatialQuestionMap = {}) {
   if (!text) return [];
   text = text.trim();
 
   const lines = text.split(/\r?\n/);
+  const hasNumberedQuestions = /^\s*(?:Q(?:uestion)?[\.\s]*)?1\.\s+\S/m.test(text);
   let pipeCount = 0;
-  for (let l of lines) {
-    if (l.trim().split('|').length >= 5) pipeCount++;
+  if (!hasNumberedQuestions) {
+    for (let l of lines) {
+      if (l.trim().split('|').length >= 5) pipeCount++;
+    }
   }
   if (pipeCount >= 2 || (lines.length <= 6 && pipeCount >= 1)) {
     const pipeQs = [];
@@ -2221,11 +3034,13 @@ function parseQuestionsFromTextAndImages(text, extractedImages = [], questionCro
   }
 
   let csvValidCount = 0;
-  const sampleLines = lines.slice(0, 10);
-  for (let l of sampleLines) {
-    if (parseCsvRow(l).length >= 5) csvValidCount++;
+  if (!hasNumberedQuestions) {
+    const sampleLines = lines.slice(0, 10);
+    for (let l of sampleLines) {
+      if (parseCsvRow(l).length >= 5) csvValidCount++;
+    }
   }
-  if (csvValidCount >= 1 && pipeCount < 2) {
+  if (!hasNumberedQuestions && csvValidCount >= 1 && pipeCount < 2) {
     const csvQs = [];
     let csvNum = 1;
     for (let r = 0; r < lines.length; r++) {
@@ -2320,22 +3135,24 @@ function parseQuestionsFromTextAndImages(text, extractedImages = [], questionCro
       continue;
     }
 
-    if (/^(?:KEYS|Answer\s*Key|Answers?|Solutions?)\b/i.test(rawLine)) {
+    const isDenseKeyLine = /^(?:Q(?:uestion)?[\.\s]*)?\d+\)\s*[A-Da-d1-4](?:\s+\d+\)\s*[A-Da-d1-4]){2,}/.test(rawLine);
+    if (/^(?:KEYS|Answer\s*Key|Answers?|Solutions?)\b/i.test(rawLine) || isDenseKeyLine) {
       inAnswerKey = true;
       if (currentQ) { finalizeQuestion(currentQ, questions); currentQ = null; }
-      continue;
+      if (!isDenseKeyLine) continue;
     }
 
     if (inAnswerKey) {
-      // Exit answer key mode if a new subject header or full numbered question appears (e.g., "Sr MATHS II B" / "13. Let a straight line...")
-      if (/^(?:SR\s+)?(?:MATHS|MATHEMATICS|PHYSICS|CHEMISTRY|BIOLOGY|BOTANY|ZOOLOGY|ENGLISH|GENERAL\s+STUDIES)\b/i.test(rawLine)) {
+      // Exit answer key mode ONLY if a new subject header appears (for intermediate keys like Page 2) or a genuine full question line (NOT "1. B. 26 January 1950")
+      if (/^(?:SR\s+)?(?:MATHS|MATHEMATICS|PHYSICS|CHEMISTRY|BIOLOGY|BOTANY|ZOOLOGY)\b/i.test(rawLine)) {
         inAnswerKey = false;
         continue;
       }
-      if (/^(?:Q(?:uestion)?[\.\s]*)?\d+\.\s+[A-Za-z(]/.test(rawLine) && rawLine.length > 15) {
+      const isKeyWithText = /^(?:Q(?:uestion)?[\.\s]*)?\d+\.\s+\(?[A-Da-d1-4]\)?[\.\)\s]/.test(rawLine);
+      if (!isKeyWithText && /^(?:Q(?:uestion)?[\.\s]*)?\d+\.\s+[A-Za-z(]/.test(rawLine) && rawLine.length > 30) {
         inAnswerKey = false;
       } else {
-        const keyPairs = [...rawLine.matchAll(/(?:Q(?:uestion)?[\.\s]*)?(\d+)\s*[\.\:\-\)]\s*([A-Da-d0-4])(?=\s|$|\b)/gi)];
+        const keyPairs = [...rawLine.matchAll(/(?:Q(?:uestion)?[\.\s]*)?(\d+)\s*[\.\:\-\)]\s*\(?([A-Da-d0-4])\)?(?=\s|\.|\)|$|,|\b)/gi)];
         if (keyPairs.length > 0) {
           keyPairs.forEach(akm => {
             const qNum = parseInt(akm[1]);
@@ -2349,14 +3166,18 @@ function parseQuestionsFromTextAndImages(text, extractedImages = [], questionCro
       }
     }
 
-    // Detect numeric options like "1) 36 2) 25 3) 49 4) 16" or "1) ..." when inside a dot-question paper
+    // Detect numeric options like "1) 36 2) 25 3) 49 4) 16" or "1. opt1 2) opt2..." or "3. opt3" after "1)/2)" when inside a question
+    const dotOptNumMatch = rawLine.match(/^([2-4])\.\s+\S/);
+    const isContinuationDotOption = !!(dotOptNumMatch && currentQ && currentQ.opts_raw !== '' && parseInt(dotOptNumMatch[1]) !== (currentQ.num + 1));
     const isNumericOptionLine = currentQ && (
-      /^[1-4]\)\s*/.test(rawLine) && (
+      (/^[1-4]\)\s*/.test(rawLine) && (
         hasDotQuestions ||
         /(?:^|\s)[2-4]\)\s*/.test(rawLine) ||
         currentQ.opts_raw !== '' ||
         currentQ.num > 4
-      )
+      )) ||
+      (/^[1-4][\.\)]\s+\S+.*\s+[2-4][\.\)]\s*\S*/.test(rawLine)) ||
+      isContinuationDotOption
     );
 
     if (isNumericOptionLine) {
@@ -2365,7 +3186,9 @@ function parseQuestionsFromTextAndImages(text, extractedImages = [], questionCro
       continue;
     }
 
-    const qMatch = rawLine.match(/^(?:Q(?:uestion)?[\.\s]*)?(\d+)[\.\:\)\\\/\-]\s*(.*)$/i);
+    const qMatch = hasDotQuestions
+      ? (!/\s[2-4]\)/.test(rawLine) ? rawLine.match(/^(?:Q(?:uestion)?[\.\s]*)?(\d+)\.\s*(.*)$/i) : null)
+      : rawLine.match(/^(?:Q(?:uestion)?[\.\s]*)?(\d+)[\.\:\)\\\/\-]\s*(.*)$/i);
     if (qMatch && !/^[A-Da-d][\.\)]/.test(rawLine)) {
       if (currentQ) { finalizeQuestion(currentQ, questions); currentQ = null; }
       const parsedNum = parseInt(qMatch[1]);
@@ -2427,15 +3250,37 @@ function parseQuestionsFromTextAndImages(text, extractedImages = [], questionCro
     if (answerKeyMap[q.num] !== undefined) {
       q.ans = answerKeyMap[q.num];
     }
-    if (questionCroppedImages && questionCroppedImages[q.num]) {
-      q.image = questionCroppedImages[q.num];
-      // Clean up garbled Equation-Editor / Symbol-font glyphs when the cropped question image is attached
-      if (/[\uE000-\uF8FF\uFFFD]/.test(q.q)) {
-        q.q = `Question ${q.num}${q.topic && q.topic !== 'General' ? ' (' + q.topic + ')' : ''}:`;
+    if (questionSourcePages && questionSourcePages[q.num]) {
+      q.sourcePages = questionSourcePages[q.num];
+    }
+    const spatial = spatialQuestionMap && spatialQuestionMap[q.num];
+    if (spatial) {
+      if (spatial.stemText && spatial.stemText.length > 5) q.q = spatial.stemText;
+      if (Array.isArray(spatial.opts) && spatial.opts.length === 4 && spatial.opts.every(o => o && o.trim().length > 0)) {
+        q.opts = spatial.opts;
       }
-      if (q.opts && q.opts.some(o => /[\uE000-\uF8FF\uFFFD]/.test(o))) {
-        q.opts = ['Option 1', 'Option 2', 'Option 3', 'Option 4'];
+      if (spatial.tableBlock) {
+        q.tableBlock = spatial.tableBlock;
       }
+    }
+    // Preserve native text & format math into KaTeX $...$
+    q.q = wrapInlineLatexCommands(normalizePdfMathGlyphs(q.q || '', ''));
+    if (Array.isArray(q.opts)) {
+      q.opts = q.opts.map(o => wrapInlineLatexCommands(normalizePdfMathGlyphs(o || '', '')));
+    }
+
+    const hasUncertain = /[\uE000-\uF8FF\uFFFD]/.test(q.q) || (q.opts || []).some(o => /[\uE000-\uF8FF\uFFFD]/.test(o));
+    if (hasUncertain) {
+      q.review_status = 'needs_review';
+      q.mathStatus = 'UNCERTAIN';
+    } else {
+      q.review_status = q.review_status || 'verified';
+      q.mathStatus = (/\$|\\[a-zA-Z]+/.test(q.q) || (q.opts || []).some(o => /\$|\\[a-zA-Z]+/.test(o))) ? 'LATEX_KATEX' : 'PLAIN_TEXT';
+    }
+
+    // Attach ONLY isolated diagram/circuit/graph bounding boxes (never full-question images)
+    if (diagramCroppedImages && diagramCroppedImages[q.num]) {
+      q.image = diagramCroppedImages[q.num];
     }
     if (optionCroppedImages && optionCroppedImages[q.num] && optionCroppedImages[q.num].length === 4) {
       q.optionImages = optionCroppedImages[q.num];
@@ -2443,7 +3288,7 @@ function parseQuestionsFromTextAndImages(text, extractedImages = [], questionCro
     }
   });
 
-  if (!questionCroppedImages || Object.keys(questionCroppedImages).length === 0) {
+  if ((!diagramCroppedImages || Object.keys(diagramCroppedImages).length === 0) && (!optionCroppedImages || Object.keys(optionCroppedImages).length === 0)) {
     attachImagesToQuestions(questions, extractedImages);
   }
 
@@ -2457,6 +3302,7 @@ function parseQuestionsFromTextAndImages(text, extractedImages = [], questionCro
         opts: ['Option (A)', 'Option (B)', 'Option (C)', 'Option (D)'],
         ans: 0,
         marks: 1.0,
+        review_status: 'needs_review',
         explanation: `Question ${qNum} from uploaded examination document.`
       });
     });
@@ -2464,6 +3310,86 @@ function parseQuestionsFromTextAndImages(text, extractedImages = [], questionCro
 
   questions.forEach(q => buildStructuredQuestion(q));
   return questions;
+}
+
+function validateKatexString(str) {
+  if (!str || typeof str !== 'string') return [];
+  const errs = [];
+  const dollarCount = (str.match(/(?<!\\)\$/g) || []).length;
+  if (dollarCount % 2 !== 0) {
+    errs.push('unbalanced_$');
+    return errs;
+  }
+  const outside = str.replace(/\$[^$]*\$/g, ' ');
+  if (/\\(?:frac|sqrt|hat|rightleftharpoons|alpha|beta|theta|lambda|mu|tau|infty|int|times|pm|le|ge|ne)\b/.test(outside)) {
+    errs.push('raw_latex_outside_delimiters');
+  }
+  if (window.katex && typeof window.katex.renderToString === 'function') {
+    const matches = [...str.matchAll(/\$([^$]+)\$/g)];
+    for (const m of matches) {
+      try {
+        window.katex.renderToString(m[1], { throwOnError: true, strict: false });
+      } catch (e) {
+        errs.push('katex_parse_error:' + m[1].slice(0, 30));
+      }
+    }
+  }
+  return errs;
+}
+
+function generateExtractionDiagnosticReport(questions) {
+  return (questions || []).map(q => {
+    const opts = q.opts || [];
+    const hasStem = !!(q.q && q.q.trim().length > 0);
+    const has4Opts = opts.length >= 4 || (Array.isArray(q.optionImages) && q.optionImages.length === 4);
+    const missing = [];
+    if (!hasStem) missing.push('question_statement');
+    if (!has4Opts) missing.push(`options_count_${opts.length}`);
+    const katexErrors = [
+      ...validateKatexString(q.q || ''),
+      ...opts.flatMap(o => validateKatexString(o || ''))
+    ];
+    if (katexErrors.length > 0) q.review_status = 'needs_review';
+    const diagCount = (q.image ? 1 : 0) + (Array.isArray(q.optionImages) ? q.optionImages.filter(Boolean).length : 0);
+    const mode = q.optionImages ? 'TEXT+OPTION_IMAGES' : (q.image ? 'TEXT+INLINE_DIAGRAM' : (q.mathStatus === 'LATEX_KATEX' ? 'NATIVE_TEXT+KATEX' : 'NATIVE_TEXT'));
+    return {
+      questionNumber: q.num,
+      subject: q.topic || 'General',
+      sourcePages: (q.sourcePages || []).join(',') || '-',
+      questionText: q.q || '',
+      option1: opts[0] || '',
+      option2: opts[1] || '',
+      option3: opts[2] || '',
+      option4: opts[3] || '',
+      answerIndex: q.ans,
+      diagramCount: diagCount,
+      mathStatus: q.mathStatus || 'PLAIN_TEXT',
+      renderingMode: mode,
+      katexErrors: katexErrors.join('; ') || 'NONE',
+      missingContent: missing.join('; ') || 'NONE',
+      validationStatus: missing.length === 0 ? (q.review_status === 'needs_review' ? 'NEEDS_REVIEW' : 'PASS') : 'INCOMPLETE'
+    };
+  });
+}
+
+function downloadDiagnosticReport(fmt) {
+  const rep = window.lastDiagnosticReport;
+  if (!rep || !rep.length) return alert('Upload a PDF question paper first.');
+  let blob, filename;
+  if (fmt === 'csv') {
+    const headers = Object.keys(rep[0]);
+    const escCsv = (v) => '"' + String(v === undefined || v === null ? '' : v).replace(/"/g, '""') + '"';
+    const csv = [headers.join(',')].concat(rep.map(r => headers.map(h => escCsv(r[h])).join(','))).join('\n');
+    blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    filename = 'extraction_diagnostic_report.csv';
+  } else {
+    blob = new Blob([JSON.stringify(rep, null, 2)], { type: 'application/json' });
+    filename = 'extraction_diagnostic_report.json';
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
 }
 
 function buildStructuredQuestion(q) {
@@ -2477,6 +3403,9 @@ function buildStructuredQuestion(q) {
     } else {
       blocks.push({ type: 'TEXT', value: qText });
     }
+  }
+  if (q.tableBlock) {
+    blocks.push(q.tableBlock);
   }
   if (q.image) {
     blocks.push({ type: 'IMAGE', ref: 'image' });
@@ -2512,9 +3441,34 @@ function buildStructuredQuestion(q) {
 
 function finalizeQuestion(qObj, questionsList) {
   if (qObj.opts_raw) {
-    const parts = qObj.opts_raw.split(/(?:^|\s)(?:[A-Da-d1-4])[\.\:\)]\s*/).map(s => s.trim()).filter(Boolean);
-    if (parts.length >= 2) {
-      qObj.opts = parts.slice(0, 4);
+    const raw = qObj.opts_raw.trim();
+    // Match explicit 1) 2) 3) 4) markers (or 3. 4. continuations after 1)) even if an option slot is empty on that line
+    const numMatches = [...raw.matchAll(/(?:^|[\s\|\]S])([1-4])[\)\.]\s*/g)].filter((m, idx, arr) => {
+      // Keep ')' always; keep '.' only if it's at a plausible option boundary (not a decimal like "2.5")
+      if (raw[m.index + m[0].indexOf(m[1]) + 1] === ')') return true;
+      const num = parseInt(m[1]);
+      return idx > 0 && num >= 2 && num <= 4;
+    });
+    if (numMatches.length >= 2) {
+      const slots = ['', '', '', ''];
+      for (let i = 0; i < numMatches.length; i++) {
+        const slotIdx = parseInt(numMatches[i][1]) - 1;
+        const start = numMatches[i].index + numMatches[i][0].length;
+        const end = (i + 1 < numMatches.length) ? numMatches[i + 1].index : raw.length;
+        const val = raw.slice(start, end).trim();
+        if (slotIdx >= 0 && slotIdx < 4 && !slots[slotIdx]) {
+          slots[slotIdx] = val || ('Option ' + (slotIdx + 1));
+        }
+      }
+      if (slots.filter(Boolean).length >= 2) {
+        qObj.opts = slots.map((s, idx) => s || ('Option ' + (idx + 1)));
+      }
+    }
+    if (!qObj.opts || qObj.opts.length < 2) {
+      const parts = raw.split(/(?:^|\s)(?:[A-Da-d1-4])[\.\:\)]\s*/).map(s => s.trim()).filter(Boolean);
+      if (parts.length >= 2) {
+        qObj.opts = parts.slice(0, 4);
+      }
     }
   }
   if (!qObj.opts || qObj.opts.length === 0) {
@@ -2569,7 +3523,8 @@ function formatQuestionsAsPipeText(qs) {
 
 function renderExtractedImagesPreview(images, barEl, questions, context = 'ce') {
   if (!barEl) return;
-  if (!images || images.length === 0) {
+  const hasDiag = window.lastDiagnosticReport && window.lastDiagnosticReport.length > 0;
+  if ((!images || images.length === 0) && !hasDiag) {
     barEl.style.display = 'none';
     barEl.innerHTML = '';
     return;
@@ -2583,9 +3538,12 @@ function renderExtractedImagesPreview(images, barEl, questions, context = 'ce') 
   barEl.style.borderRadius = '8px';
 
   let html = `
-    <div style="width:100%;font-size:12px;font-weight:800;color:#0369a1;display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-      <span>📷 Extracted Images &amp; Diagrams (${images.length} detected from PDF):</span>
-      <span style="font-weight:600;font-size:11px;color:#64748b">Use dropdown to change question link</span>
+    <div style="width:100%;font-size:12px;font-weight:800;color:#0369a1;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px">
+      <span>📷 Extracted Diagrams (${(images || []).length} inline diagrams isolated from PDF)</span>
+      <span style="display:flex;gap:6px;align-items:center">
+        ${hasDiag ? `<button type="button" class="btn" style="padding:3px 8px;font-size:11px;background:#fff;border:1px solid #93c5fd;color:#1d4ed8" onclick="downloadDiagnosticReport('json')">📊 Diagnostic JSON</button>
+        <button type="button" class="btn" style="padding:3px 8px;font-size:11px;background:#fff;border:1px solid #93c5fd;color:#1d4ed8" onclick="downloadDiagnosticReport('csv')">📊 Diagnostic CSV</button>` : ''}
+      </span>
     </div>
   `;
 
@@ -2662,6 +3620,7 @@ async function handleCeFilePick(input) {
       const res = await parsePdfDocument(buffer);
       window.tempCeQuestions = res.questions;
       window.tempCeImages = res.images;
+      window.lastDiagnosticReport = res.diagnosticReport || [];
       document.getElementById('ceQuestionsText').value = formatQuestionsAsPipeText(res.questions);
       statusEl.style.color = '#15803d';
       statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} diagram(s) from '${file.name}'.`;
@@ -2756,6 +3715,7 @@ async function handleQuestionFilePick(input){
       const res = await parsePdfDocument(buffer);
       window.tempImportQuestions = res.questions;
       window.tempImportImages = res.images;
+      window.lastDiagnosticReport = res.diagnosticReport || [];
       document.getElementById('importQuestionsTextArea').value = formatQuestionsAsPipeText(res.questions);
       if (statusEl) {
         statusEl.style.color = '#15803d';
@@ -2871,6 +3831,7 @@ async function handleModalFilePick(input){
       const res = await parsePdfDocument(buffer);
       window.tempModalQuestions = res.questions;
       window.tempModalImages = res.images;
+      window.lastDiagnosticReport = res.diagnosticReport || [];
       document.getElementById('modalQuestionsText').value = formatQuestionsAsPipeText(res.questions);
       if (statusEl) {
         statusEl.style.color = '#15803d';
@@ -3234,20 +4195,33 @@ function handleSaveEditQuestion(e){
     document.getElementById('eqOptImgD').value.trim()
   ];
 
+  const editedText = document.getElementById('eqText').value.trim();
+  const editedOpts = [
+    document.getElementById('eqOptA').value.trim(),
+    document.getElementById('eqOptB').value.trim(),
+    document.getElementById('eqOptC').value.trim(),
+    document.getElementById('eqOptD').value.trim()
+  ].filter(Boolean);
+  const katexErrs = [
+    ...validateKatexString(editedText),
+    ...editedOpts.flatMap(o => validateKatexString(o))
+  ];
+  let reviewStatus = document.getElementById('eqReviewStatus').value || 'verified';
+  if (katexErrs.length > 0) {
+    alert('KaTeX validation error detected: ' + katexErrs.join(', ') + '\nPlease fix the math expression before marking as Verified.');
+    reviewStatus = 'needs_review';
+    document.getElementById('eqReviewStatus').value = 'needs_review';
+  }
+
   ex.questions[qIdx] = buildStructuredQuestion({
     ...ex.questions[qIdx],
-    q: document.getElementById('eqText').value.trim(),
+    q: editedText,
     passage: document.getElementById('eqPassage').value.trim(),
-    opts: [
-      document.getElementById('eqOptA').value.trim(),
-      document.getElementById('eqOptB').value.trim(),
-      document.getElementById('eqOptC').value.trim(),
-      document.getElementById('eqOptD').value.trim()
-    ].filter(Boolean),
+    opts: editedOpts,
     optionImages: optImgs.some(Boolean) ? optImgs : undefined,
     ans: parseInt(document.getElementById('eqAns').value) || 0,
     marks: parseFloat(document.getElementById('eqMarks').value) || 1.0,
-    review_status: document.getElementById('eqReviewStatus').value || 'verified',
+    review_status: reviewStatus,
     explanation: document.getElementById('eqExp').value.trim(),
     image: document.getElementById('eqImage').value.trim()
   });

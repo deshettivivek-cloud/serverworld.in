@@ -87,10 +87,12 @@ if ($action === 'verify_code') {
         $results = ExamDB::getAllResults();
         foreach ($results as $r) {
             if (intval($r['examId'] ?? 0) === intval($exam['id']) && strtolower(trim($r['roll'] ?? '')) === strtolower($roll)) {
+                $safeExam = $exam;
+                unset($safeExam['file'], $safeExam['questions']);
                 echo json_encode([
                     'success' => false,
                     'alreadySubmitted' => true,
-                    'exam' => $exam,
+                    'exam' => $safeExam,
                     'result' => $r,
                     'error' => "Access denied: You have already completed and submitted this Live Examination. Multiple attempts are strictly prohibited."
                 ]);
@@ -112,7 +114,7 @@ if ($action === 'verify_code') {
             'maxMarks' => floatval($exam['maxMarks'] ?? $qCount),
             'totalQuestions' => $qCount,
             'certificateThreshold' => intval($exam['certificateThreshold'] ?? 85),
-            'paperFile' => $exam['file'] ?? null,
+            'paperFile' => null,
             'paperType' => $exam['paperType'] ?? 'interactive'
         ]
     ]);
