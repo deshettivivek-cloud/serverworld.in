@@ -2118,7 +2118,8 @@ function linearizeBaselineItems(items) {
     const it = clean[i];
     let t = it.str.trim();
     const isHatToken = (t === '\uF024' || t === '\\hat{}');
-    const isSmall = !it.isCompositeMath && !isHatToken && (it.h || baseH) < baseH * 0.78 && t.length <= 8;
+    const isOpToken = /^[=+\-*/<>]$/.test(t);
+    const isSmall = !it.isCompositeMath && !isHatToken && !isOpToken && (it.h || baseH) < baseH * 0.78 && t.length <= 8;
     const dy = it.y - baseY;
     if (isSmall && dy > 2.0 && out.length > 0 && !out.endsWith(' ')) {
       out += '^{' + t.replace(/\s+/g, '') + '}';
@@ -2144,21 +2145,59 @@ function linearizeBaselineItems(items) {
   return out.replace(/\s+/g, ' ').trim();
 }
 
-function reconstructSpatialMath(items, radicals = []) {
+function collapseTallBracketStacks(items) {
+  const bracketMap = {
+    '\uF0E6': '(', '\uF0E7': '|', '\uF0E8': '(', '\uF0E9': '[', '\uF0EA': '|', '\uF0EB': '[',
+    '\uF0F6': ')', '\uF0F7': '|', '\uF0F8': ')', '\uF0F9': ']', '\uF0FA': '|', '\uF0FB': ']',
+    '': '(', '': '(', '': '(', '': '[', '': '[', '': '[',
+    '': ')', '': ')', '': ')', '': ']', '': ']', '': ']'
+  };
+  const normBracket = (s) => bracketMap[s] || (/^[()\[\]|]$/.test(s) ? s : null);
+  const brItems = [];
+  const other = [];
+  for (const it of items) {
+    const t = (it.str || '').trim();
+    const mapped = normBracket(t);
+    if (mapped) brItems.push({ ...it, mapped, isPuaBracket: !!bracketMap[t] });
+    else other.push(it);
+  }
+  if (!brItems.length) return items;
+  // Cluster bracket pieces at the same X (within 3pt) and vertical span <= 60pt into one baseline bracket
+  brItems.sort((a, b) => a.x - b.x || b.y - a.y);
+  const clusters = [];
+  for (const b of brItems) {
+    const last = clusters[clusters.length - 1];
+    if (last && last.mapped === b.mapped && Math.abs(last.x - b.x) <= 3.0 && Math.abs(last.minY - b.y) <= 40) {
+      last.minY = Math.min(last.minY, b.y);
+      last.maxY = Math.max(last.maxY, b.y);
+      last.count++;
+    } else {
+      clusters.push({ x: b.x, minY: b.y, maxY: b.y, w: b.w || 5, mapped: b.mapped, isPuaBracket: b.isPuaBracket, count: 1 });
+    }
+  }
+  for (const c of clusters) {
+    const midY = (c.minY + c.maxY) / 2;
+    other.push({ str: c.mapped, rawStr: c.mapped, x: c.x, y: midY, w: c.w, h: 12, isTallBracket: (c.count >= 2 || c.isPuaBracket) });
+  }
+  return other;
+}
+
+function reconstructSpatialMath(items, radicals = [], midYOverride = null) {
   if (!items || !items.length) return '';
-  let clean = attachHatItems(items).filter(it => (it.str || '').trim().length > 0);
+  let clean = collapseTallBracketStacks(attachHatItems(items)).filter(it => (it.str || '').trim().length > 0);
   if (radicals && radicals.length) {
     clean = applyVectorRadicalsToItems(clean, radicals);
   }
   if (!clean.length) return '';
 
   // Estimate dominant baseline Y inside this expression box:
-  // If an '=' operator is present, its Y is the true mathematical baseline (prevents numerator bias in Q71 Option 1!)
+  // Prefer explicit override (for stems), '=' operator, or '+ C' constant baseline (for integrals)
   const eqItem = clean.find(it => (it.str || '').trim() === '=' || (it.str || '').trim() === '\uF03D');
-  const normalItems = clean.filter(it => (it.h || 11) >= 8.5 && (it.h || 11) <= 18);
+  const plusCItem = !eqItem ? clean.find(it => (it.str || '').trim() === 'C' && (it.h || 11) >= 9) : null;
+  const normalItems = clean.filter(it => (it.h || 11) >= 8.5 && (it.h || 11) <= 18 && !it.isTallBracket);
   const ys = (normalItems.length ? normalItems : clean).map(it => it.y).sort((a, b) => a - b);
-  let midY = eqItem ? eqItem.y : ys[Math.floor(ys.length / 2)];
-  if (!eqItem && ys.length >= 2 && (ys[ys.length - 1] - ys[0]) > 9.5) {
+  let midY = (midYOverride !== null) ? midYOverride : (eqItem ? eqItem.y : (plusCItem ? plusCItem.y : ys[Math.floor(ys.length / 2)]));
+  if (midYOverride === null && !eqItem && !plusCItem && ys.length >= 2 && (ys[ys.length - 1] - ys[0]) > 9.5) {
     const avgMid = (ys[0] + ys[ys.length - 1]) / 2;
     const hasNearAvg = ys.some(y => Math.abs(y - avgMid) <= 3.0);
     if (!hasNearAvg) midY = avgMid;
@@ -2346,15 +2385,45 @@ function extractSpatialQuestionData(pageItems, yTop, yBottom, qNum, radicals = [
   if (matchTable) {
     stemText = matchTable.introText;
   } else {
-    // Reconstruct stem line-by-line (while preserving stacked fractions inside stem lines)
-    const sLines = [];
+    // Reconstruct stem line-by-line, using 2D spatial fraction reconstruction on lines with integrals/stacked fractions
+    const sBands = [];
     const sSorted = [...stemItems].sort((a, b) => b.y - a.y || a.x - b.x);
-    for (const it of sSorted) {
-      let line = sLines.find(l => Math.abs(l.y - it.y) <= 5.5);
-      if (!line) { line = { y: it.y, items: [] }; sLines.push(line); }
-      line.items.push(it);
+    // Group into vertical bands where prose/baseline anchors sit >= 18pt apart (keeps stacked numerators/denominators with their integral line)
+    const proseAnchors = sSorted.filter(it =>
+      new RegExp('^' + qNum + '\\.').test((it.str || '').trim()) ||
+      ((it.h || 11) >= 10 && /[a-z]{3,}/i.test(it.str || '') && !/^(sin|cos|tan|cot|sec|cosec|log|dx|dt|is|if|then)$/i.test((it.str || '').trim()))
+    );
+    const bandYs = [];
+    for (const pa of proseAnchors) {
+      if (!bandYs.some(by => Math.abs(by - pa.y) <= 11)) bandYs.push(pa.y);
     }
-    stemText = sLines.map(l => linearizeBaselineItems(l.items)).join(' ');
+    bandYs.sort((a, b) => b - a);
+    if (bandYs.length >= 1) {
+      const bands = bandYs.map(by => ({ baseY: by, items: [] }));
+      for (const it of sSorted) {
+        let best = bands[0], bestDist = 999;
+        for (const b of bands) {
+          const d = Math.abs(it.y - b.baseY);
+          if (d < bestDist) { bestDist = d; best = b; }
+        }
+        best.items.push(it);
+      }
+      stemText = bands.map(b => {
+        const hasIntegralOrStack = b.items.some(it => /[\uF0F2∫]/.test(it.str || '') || b.items.some(it2 => Math.abs(it2.y - b.baseY) > 6.5));
+        if (hasIntegralOrStack) {
+          return reconstructSpatialMath(b.items, radicals, b.baseY);
+        }
+        return linearizeBaselineItems(b.items);
+      }).join(' ');
+    } else {
+      const sLines = [];
+      for (const it of sSorted) {
+        let line = sLines.find(l => Math.abs(l.y - it.y) <= 5.5);
+        if (!line) { line = { y: it.y, items: [] }; sLines.push(line); }
+        line.items.push(it);
+      }
+      stemText = sLines.map(l => linearizeBaselineItems(l.items)).join(' ');
+    }
     stemText = stemText.replace(new RegExp('^' + qNum + '\\.\\.*\\s*'), '').trim();
     stemText = wrapInlineLatexCommands(normalizePdfMathGlyphs(stemText, ''));
   }
@@ -2428,9 +2497,10 @@ function wrapInlineLatexCommands(str) {
     .replace(/\^\{([^}]*)\}\s*\^\{([^}]*)\}/g, '^{$1 $2}')
     .replace(/_\{([^}]*)\}\s*_\{([^}]*)\}/g, '_{$1$2}')
     .replace(/(^|\s)(\^\{[^}]+\}|_\{[^}]+\})/g, '$1{}$2');
-  const braceAtom = '(?:\\{(?:[^{}]|\\{[^{}]*\\})*\\}|[A-Za-z0-9()\\\\^_])';
+  const nestedBrace = '(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\})*';
+  const braceAtom = `(?:\\{${nestedBrace}\\}|[A-Za-z0-9()\\\\^_])`;
   const wrapNonFrac = (seg) => {
-    const re = new RegExp(`(?:${braceAtom}+(?:\\s*[+\\-=*/<>]\\s*${braceAtom}+)*)?(?:\\\\[a-zA-Z]+(?:\\[(?:[^\\]]*)\\])?(?:\\{(?:[^{}]|\\{[^{}]*\\})*\\})?|\\{\\}\\^\\{[^}]+\\}|\\{\\}_\\{[^}]+\\}|\\^\\{[^}]+\\}|_\\{[^}]+\\})(?:${braceAtom}|\\s*[+\\-=*/<>]\\s*${braceAtom}+)*`, 'g');
+    const re = new RegExp(`(?:${braceAtom}+(?:\\s*[+\\-=*/<>]\\s*${braceAtom}+)*)?(?:\\\\[a-zA-Z]+(?:\\[(?:[^\\]]*)\\])?(?:\\{${nestedBrace}\\})?|\\{\\}\\^\\{[^}]+\\}|\\{\\}_\\{[^}]+\\}|\\^\\{[^}]+\\}|_\\{[^}]+\\})(?:${braceAtom}|\\s*[+\\-=*/<>]\\s*${braceAtom}+)*`, 'g');
     return seg.replace(re, (m) => {
       const trimmed = m.trim();
       if (!trimmed) return m;
@@ -2438,7 +2508,8 @@ function wrapInlineLatexCommands(str) {
     });
   };
   if (/\\frac\{/.test(safe)) {
-    safe = safe.replace(/(?:(?:[A-Za-z0-9()\\^_]|\{(?:[^{}]|\{[^{}]*\})*\})+\s*=\s*)?\\frac\{(?:[^{}]|\{[^{}]*\})*\}\{(?:[^{}]|\{[^{}]*\})*\}(?:\s*[+\-=*/.,·×]\s*(?:\\frac\{(?:[^{}]|\{[^{}]*\})*\}\{(?:[^{}]|\{[^{}]*\})*\}|(?:[A-Za-z0-9()\\^_]|\{(?:[^{}]|\{[^{}]*\})*\})+))*(?:\s*\([^)]*\))?/g, m => {
+    const fracRe = new RegExp(`(?:(?:[A-Za-z0-9()\\\\^_]|\\{${nestedBrace}\\})+\\s*=\\s*)?\\\\frac\\{${nestedBrace}\\}\\{${nestedBrace}\\}(?:\\s*[+\\-=*/.,·×]\\s*(?:\\\\frac\\{${nestedBrace}\\}\\{${nestedBrace}\\}|(?:[A-Za-z0-9()\\\\^_]|\\{${nestedBrace}\\})+))*(?:\\s*\\([^)]*\\))?`, 'g');
+    safe = safe.replace(fracRe, m => {
       const t = m.trim();
       return t ? m.replace(t, '$' + t + '$') : m;
     });

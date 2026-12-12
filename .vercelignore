@@ -1,0 +1,30 @@
+# Exclude confidential examination papers, answer keys, student data, backups, SQL, archives, and PHP backend files from Vercel static output
+uploads/*.pdf
+uploads/*.csv
+uploads/*.txt
+uploads/*.xlsx
+uploads/*.xls
+uploads/*.json
+uploads/*.sql
+uploads/*.docx
+
+# Exclude JSON state, backups, SQL, archives, and env files
+attempts.json
+results.json
+profiles.json
+responses.json
+exams.json
+exams_backup.json
+*.sql
+*.bak
+*.log
+*.zip
+.env
+.env.*
+
+# Exclude PHP backend files, Apache/Nginx configs, and migrations
+*.php
+.htaccess
+uploads/.htaccess
+deploy/
+migrations/
