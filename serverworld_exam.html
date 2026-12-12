@@ -697,7 +697,9 @@ function preventExamDrag(e){
   if(examPage && examPage.style.display === 'flex'){ e.preventDefault(); return false; }
 }
 
+const SERVERWORLD_TAB_DETECTION_ENABLED = false;
 window.addEventListener('blur', function(){
+  if(!SERVERWORLD_TAB_DETECTION_ENABLED) return;
   let examPage = $('ServerWorldExamPage');
   if(examPage && examPage.style.display === 'flex'){
     let shield = $('swAntiScreenshotShield');

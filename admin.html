@@ -1878,7 +1878,7 @@ async function parsePdfDocument(arrayBuffer) {
               const pxTop = Math.max(0, Math.floor(viewport.height - pdfTopY * scale));
               const pxBottom = Math.min(canvas.height, Math.ceil(viewport.height - pdfBottomY * scale));
               const cropH = pxBottom - pxTop;
-              if (cropH >= 24) {
+              if (cropH >= 55) {
                 const cropCanvas = document.createElement('canvas');
                 cropCanvas.width = canvas.width;
                 cropCanvas.height = cropH;
