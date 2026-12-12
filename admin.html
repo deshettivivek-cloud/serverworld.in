@@ -2210,9 +2210,21 @@ function reconstructSpatialMath(items, radicals = [], midYOverride = null) {
     return linearizeBaselineItems(clean);
   }
 
-  // Group into X-intervals of stacked fractions where upper & lower overlap in X
-  const baseline = clean.filter(it => it.y >= midY - 2.8 && it.y <= midY + 2.8);
-  const fracItems = [...upper, ...lower].sort((a, b) => a.x - b.x);
+  // Keep small subscripts immediately following 'log' (e.g. log_e) on baseline instead of fraction denominator
+  const logItems = clean.filter(it => /\blog$/i.test((it.str || '').trim()));
+  const logSubs = new Set();
+  for (const lg of logItems) {
+    const lgRight = lg.x + (lg.w || 15);
+    for (const it of clean) {
+      if (it !== lg && (it.h || 11) < 8.5 && it.x >= lgRight - 1 && it.x <= lgRight + 4 && it.y < lg.y && it.y >= lg.y - 6) {
+        logSubs.add(it);
+      }
+    }
+  }
+
+  // Group into X-intervals of stacked fractions where upper & lower overlap in X (never merge \int into a fraction)
+  const baseline = clean.filter(it => logSubs.has(it) || /[\uF0F2∫]/.test((it.str || '').trim()) || (it.y >= midY - 2.8 && it.y <= midY + 2.8));
+  const fracItems = [...upper, ...lower].filter(it => !logSubs.has(it) && !/[\uF0F2∫]/.test((it.str || '').trim())).sort((a, b) => a.x - b.x);
   const zones = [];
   for (const it of fracItems) {
     const x1 = it.x - 1, x2 = it.x + (it.w || 6) + 1;
@@ -2231,6 +2243,7 @@ function reconstructSpatialMath(items, radicals = [], midYOverride = null) {
   const validZones = zones.filter(z => {
     if (!z.up.length || !z.down.length) return false;
     const hasBaseInside = baseline.some(b => {
+      if (b.isTallBracket) return false;
       const bx = b.x + (b.w || 4) / 2;
       return bx >= z.x1 && bx <= z.x2 && (b.h || 11) >= 8.5;
     });
@@ -2508,7 +2521,8 @@ function wrapInlineLatexCommands(str) {
     });
   };
   if (/\\frac\{/.test(safe)) {
-    const fracRe = new RegExp(`(?:(?:[A-Za-z0-9()\\\\^_]|\\{${nestedBrace}\\})+\\s*=\\s*)?\\\\frac\\{${nestedBrace}\\}\\{${nestedBrace}\\}(?:\\s*[+\\-=*/.,·×]\\s*(?:\\\\frac\\{${nestedBrace}\\}\\{${nestedBrace}\\}|(?:[A-Za-z0-9()\\\\^_]|\\{${nestedBrace}\\})+))*(?:\\s*\\([^)]*\\))?`, 'g');
+    const fracExpr = `(?:\\\\sqrt(?:\\[[^\\]]*\\])?\\{\\\\frac\\{${nestedBrace}\\}\\{${nestedBrace}\\}\\}|\\\\frac\\{${nestedBrace}\\}\\{${nestedBrace}\\})`;
+    const fracRe = new RegExp(`(?:(?:[A-Za-z0-9()\\\\^_]|\\{${nestedBrace}\\})+\\s*=\\s*)?${fracExpr}(?:\\s*[+\\-=*/.,·×]\\s*(?:${fracExpr}|(?:[A-Za-z0-9()\\\\^_]|\\{${nestedBrace}\\})+))*(?:\\s*\\([^)]*\\))?`, 'g');
     safe = safe.replace(fracRe, m => {
       const t = m.trim();
       return t ? m.replace(t, '$' + t + '$') : m;
@@ -2840,8 +2854,12 @@ async function parsePdfDocument(arrayBuffer) {
           const anchors = pInfo.anchors || [];
           for (let idx = 0; idx < anchors.length; idx++) {
             const cur = anchors[idx];
+            const prev = anchors[idx - 1];
             const next = anchors[idx + 1];
-            const pdfTopY = cur.y + 7;
+            // Allow +12pt above cur.y only when this question contains an integral (tall numerators like Q23), otherwise +7pt
+            const hasIntAbove = pInfo.pageItems.some(it => /[\uF0F2∫]/.test(it.str || '') && it.y <= cur.y + 12 && it.y >= cur.y - 8);
+            const topPad = hasIntAbove ? 12 : 7;
+            const pdfTopY = prev ? Math.min(prev.y - 8, cur.y + topPad) : (cur.y + topPad);
             let pdfBottomY = next ? (next.y + 7) : (pInfo.stopY ? (pInfo.stopY + 10) : 42);
             if (pInfo.stopY && next && pInfo.stopY < cur.y && pInfo.stopY > next.y) {
               pdfBottomY = pInfo.stopY + 10;
@@ -2891,8 +2909,12 @@ async function parsePdfDocument(arrayBuffer) {
 
           for (let idx = 0; idx < anchors.length; idx++) {
             const cur = anchors[idx];
+            const prev = anchors[idx - 1];
             const next = anchors[idx + 1];
-            const pdfTopY = cur.y + 7;
+            // Allow +12pt above cur.y only when this question contains an integral (tall numerators like Q23), otherwise +7pt
+            const hasIntAbove = pInfo.pageItems.some(it => /[\uF0F2∫]/.test(it.str || '') && it.y <= cur.y + 12 && it.y >= cur.y - 8);
+            const topPad = hasIntAbove ? 12 : 7;
+            const pdfTopY = prev ? Math.min(prev.y - 8, cur.y + topPad) : (cur.y + topPad);
             let pdfBottomY = next ? (next.y + 7) : (pInfo.stopY ? (pInfo.stopY + 10) : 42);
             if (pInfo.stopY && next && pInfo.stopY < cur.y && pInfo.stopY > next.y) {
               pdfBottomY = pInfo.stopY + 10;
