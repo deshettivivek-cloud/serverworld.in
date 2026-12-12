@@ -2009,7 +2009,7 @@ async function parsePdfDocument(arrayBuffer) {
       const hasNumericOpts = /(?:^|\s)1\)\s*\S+.*(?:^|\s)2\)/m.test(fullText);
 
       if (hasDotQuestions && (hasGarbledMath || hasNumericOpts)) {
-        const scale = 1.25;
+        const scale = 1.15;
         const renderedCache = {};
         const getRenderedPage = async (pInfo) => {
           if (renderedCache[pInfo.pageNum]) return renderedCache[pInfo.pageNum];
@@ -2083,40 +2083,43 @@ async function parsePdfDocument(arrayBuffer) {
               qCanvas = trimCanvasVertical(rawCanvas, 8);
             }
 
-            // Cross-page continuation stitching (e.g., Q23, Q32, Q62)
+            // Cross-page continuation stitching (e.g., Q23, Q32, Q62) - skip if next page is an Answer Key page
             if (idx === anchors.length - 1 && !pInfo.stopY && pIdx + 1 < pageDataList.length) {
               const nextPInfo = pageDataList[pIdx + 1];
               const nextFirstAnchor = (nextPInfo.anchors && nextPInfo.anchors.length > 0) ? nextPInfo.anchors[0] : null;
-              const nextLimitY = nextFirstAnchor ? (nextFirstAnchor.y + 12) : (nextPInfo.stopY ? nextPInfo.stopY + 10 : 42);
-              const contLines = nextPInfo.pageLines.filter(l =>
-                l.y > nextLimitY &&
-                l.y < 795 &&
-                !/^\d{1,3}$/.test(l.text) &&
-                !/^(?:KEYS|Answer\s*Key|SR\s+(?:MATHS|PHYSICS|CHEMISTRY))\b/i.test(l.text)
-              );
-              if (contLines.length > 0) {
-                const contTopY = Math.max(...contLines.map(l => l.y)) + 16;
-                const contBottomY = nextLimitY;
-                const nextRend = await getRenderedPage(nextPInfo);
-                const nPxTop = Math.max(0, Math.floor(nextRend.viewport.height - contTopY * scale));
-                const nPxBottom = Math.min(nextRend.canvas.height, Math.ceil(nextRend.viewport.height - contBottomY * scale));
-                const nCropH = nPxBottom - nPxTop;
-                if (nCropH >= 24) {
-                  const contRaw = document.createElement('canvas');
-                  contRaw.width = nextRend.canvas.width;
-                  contRaw.height = nCropH;
-                  const contCtx = contRaw.getContext('2d');
-                  contCtx.fillStyle = '#ffffff';
-                  contCtx.fillRect(0, 0, contRaw.width, contRaw.height);
-                  contCtx.drawImage(nextRend.canvas, 0, nPxTop, nextRend.canvas.width, nCropH, 0, 0, nextRend.canvas.width, nCropH);
-                  const contTrimmed = trimCanvasVertical(contRaw, 8);
-                  qCanvas = qCanvas ? stitchCanvasesVertical(qCanvas, contTrimmed) : contTrimmed;
+              const nextIsKeysPage = !nextFirstAnchor && nextPInfo.pageLines.some(l => /^(?:KEYS|Answer\s*Key)\b/i.test(l.text));
+              if (!nextIsKeysPage) {
+                const nextLimitY = nextFirstAnchor ? (nextFirstAnchor.y + 12) : (nextPInfo.stopY ? nextPInfo.stopY + 10 : 42);
+                const contLines = nextPInfo.pageLines.filter(l =>
+                  l.y > nextLimitY &&
+                  l.y < 795 &&
+                  !/^\d{1,3}$/.test(l.text) &&
+                  !/^(?:KEYS|Answer\s*Key|SR\s+(?:MATHS|PHYSICS|CHEMISTRY))\b/i.test(l.text)
+                );
+                if (contLines.length > 0) {
+                  const contTopY = Math.max(...contLines.map(l => l.y)) + 16;
+                  const contBottomY = nextLimitY;
+                  const nextRend = await getRenderedPage(nextPInfo);
+                  const nPxTop = Math.max(0, Math.floor(nextRend.viewport.height - contTopY * scale));
+                  const nPxBottom = Math.min(nextRend.canvas.height, Math.ceil(nextRend.viewport.height - contBottomY * scale));
+                  const nCropH = nPxBottom - nPxTop;
+                  if (nCropH >= 24) {
+                    const contRaw = document.createElement('canvas');
+                    contRaw.width = nextRend.canvas.width;
+                    contRaw.height = nCropH;
+                    const contCtx = contRaw.getContext('2d');
+                    contCtx.fillStyle = '#ffffff';
+                    contCtx.fillRect(0, 0, contRaw.width, contRaw.height);
+                    contCtx.drawImage(nextRend.canvas, 0, nPxTop, nextRend.canvas.width, nCropH, 0, 0, nextRend.canvas.width, nCropH);
+                    const contTrimmed = trimCanvasVertical(contRaw, 8);
+                    qCanvas = qCanvas ? stitchCanvasesVertical(qCanvas, contTrimmed) : contTrimmed;
+                  }
                 }
               }
             }
 
             if (qCanvas && qCanvas.height >= 40) {
-              const imgUrl = qCanvas.toDataURL('image/jpeg', 0.72);
+              const imgUrl = qCanvas.toDataURL('image/jpeg', 0.65);
               questionCroppedImages[cur.qNum] = imgUrl;
               extractedImages.push(imgUrl);
             }
@@ -2476,7 +2479,7 @@ function buildStructuredQuestion(q) {
     }
   }
   if (q.image) {
-    blocks.push({ type: 'IMAGE', value: q.image });
+    blocks.push({ type: 'IMAGE', ref: 'image' });
   }
   if (q.svg) {
     blocks.push({ type: 'SVG', value: q.svg });
@@ -2490,7 +2493,7 @@ function buildStructuredQuestion(q) {
     const txt = (opts[idx] || '').trim();
     const img = optImgs[idx] || '';
     if (img) {
-      optBlocks.push({ type: 'IMAGE', value: img });
+      optBlocks.push({ type: 'IMAGE', ref: 'optionImage', index: idx });
     }
     if (txt && (!img || !/^Option\s+[1-4A-D]$/i.test(txt))) {
       if (/\$\$[\s\S]+?\$\$|\$[^$]+?\$|\\ce\{/.test(txt)) {

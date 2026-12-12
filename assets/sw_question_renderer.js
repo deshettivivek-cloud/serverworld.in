@@ -92,7 +92,12 @@
     blocks.forEach(b => {
       if (!b) return;
       const type = String(b.type || 'TEXT').toUpperCase();
-      const val = b.value !== undefined ? b.value : (b.content || '');
+      let val = b.value !== undefined ? b.value : (b.content || '');
+      if (type === 'IMAGE' && !val && b.ref === 'image' && o.question) {
+        val = o.question.image || o.question.img || o.question.image_url || '';
+      } else if (type === 'IMAGE' && !val && b.ref === 'optionImage' && o.question && Array.isArray(o.question.optionImages)) {
+        val = o.question.optionImages[b.index] || '';
+      }
       if (type === 'IMAGE') {
         const src = resolveAssetSrc(val);
         if (!src) return;
@@ -131,7 +136,7 @@
     }
 
     if (Array.isArray(q.content_blocks) && q.content_blocks.length > 0) {
-      html += renderContentBlocksHtml(q.content_blocks, { isOption: false });
+      html += renderContentBlocksHtml(q.content_blocks, { isOption: false, question: q });
       return html;
     }
 
@@ -152,7 +157,7 @@
 
   function renderOptionContent(q, optIndex, legacyText) {
     if (q && Array.isArray(q.options_structured) && Array.isArray(q.options_structured[optIndex]) && q.options_structured[optIndex].length > 0) {
-      return renderContentBlocksHtml(q.options_structured[optIndex], { isOption: true, disableZoom: true });
+      return renderContentBlocksHtml(q.options_structured[optIndex], { isOption: true, disableZoom: true, question: q });
     }
     let html = '';
     if (q && Array.isArray(q.optionImages) && q.optionImages[optIndex]) {
