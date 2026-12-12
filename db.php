@@ -734,6 +734,11 @@ class ExamDB {
         $i = 0;
         $totalLines = count($cleanedLines);
         $qCounter = 1;
+        $hasDotQuestions = preg_match('/^\s*(?:Q(?:uestion)?[\.\s]*)?\d+\.\s+\S/m', $text) === 1;
+        $usesNumericOptions = false;
+        $sawNumericKey4 = false;
+        $sawNumericKey0 = false;
+        $rawAnswerKeyMap = [];
 
         while ($i < $totalLines) {
             $trim = $cleanedLines[$i];
@@ -759,7 +764,7 @@ class ExamDB {
             }
 
             // Check if we entered the Answer Key section
-            if (preg_match('/^(?:Answer\s*Key|Answers?|Solutions?)\b/i', $trim)) {
+            if (preg_match('/^(?:KEYS|Answer\s*Key|Answers?|Solutions?)\b/i', $trim)) {
                 $inAnswerKey = true;
                 if ($currentQ) {
                     $questions[] = $currentQ;
@@ -770,16 +775,53 @@ class ExamDB {
             }
 
             if ($inAnswerKey) {
-                if (preg_match('/^(?:Q(?:uestion)?[\.\s]*)?(\d+)[\.\:\-\)]\s*([A-Da-d])(?:[\.\:\)]|\b)/i', $trim, $akm)) {
-                    $qNum = intval($akm[1]);
-                    $ansLetter = strtoupper($akm[2]);
-                    $answerKeyMap[$qNum] = ord($ansLetter) - 65;
+                if (preg_match('/^(?:SR\s+)?(?:MATHS|MATHEMATICS|PHYSICS|CHEMISTRY|BIOLOGY|BOTANY|ZOOLOGY|ENGLISH|GENERAL\s+STUDIES)\b/i', $trim)) {
+                    $inAnswerKey = false;
+                    $i++;
+                    continue;
                 }
+                if (preg_match('/^(?:Q(?:uestion)?[\.\s]*)?\d+\.\s+[A-Za-z(]/', $trim) && strlen($trim) > 15) {
+                    $inAnswerKey = false;
+                } else {
+                    if (preg_match_all('/(?:Q(?:uestion)?[\.\s]*)?(\d+)\s*[\.\:\-\)]\s*([A-Da-d0-4])(?=\s|$|\b)/i', $trim, $akMatches, PREG_SET_ORDER)) {
+                        foreach ($akMatches as $akm) {
+                            $qNum = intval($akm[1]);
+                            $val = strtoupper($akm[2]);
+                            if ($val === '4') $sawNumericKey4 = true;
+                            if ($val === '0') $sawNumericKey0 = true;
+                            $rawAnswerKeyMap[$qNum] = $val;
+                        }
+                    }
+                    $i++;
+                    continue;
+                }
+            }
+
+            // Detect numeric options like "1) 36 2) 25 3) 49 4) 16" when inside a dot-question paper
+            $isNumericOptLine = $currentQ && preg_match('/^[1-4]\)\s*/', $trim) && (
+                $hasDotQuestions ||
+                preg_match('/(?:^|\s)[2-4]\)\s*/', $trim) ||
+                !empty($currentQ['opts_raw']) ||
+                $currentQ['num'] > 4
+            );
+            if ($isNumericOptLine) {
+                $usesNumericOptions = true;
+                $currentQ['opts_raw'] .= ' ' . $trim;
                 $i++;
                 continue;
             }
 
-            // Section / Topic headers
+            // Subject / Topic headers (e.g. SR MATHS II A, SR PHYSICS, SR CHEMISTRY, Sr MPC MAINS)
+            if (preg_match('/^(?:SR\s+)?(?:MPC|BIPC|MATHS|MATHEMATICS|PHYSICS|CHEMISTRY|BIOLOGY|BOTANY|ZOOLOGY)\b/i', $trim) && strlen($trim) < 50) {
+                $inAnswerKey = false;
+                if ($currentQ) {
+                    $questions[] = $currentQ;
+                    $currentQ = null;
+                }
+                $currentTopic = $trim;
+                $i++;
+                continue;
+            }
             if (preg_match('/^(General\s+Knowledge|Reasoning|Numerical\s+Ability|Aptitude|Mathematics|English|General\s+Studies|Computer\s+Science|Multiple\s+Choice(?:\s+Questions)?)$/i', $trim, $secM)) {
                 $currentTopic = trim($secM[1]);
                 $i++;
@@ -810,7 +852,9 @@ class ExamDB {
                     $currentQ = null;
                 }
 
-                $qNum = $qCounter++;
+                $parsedNum = intval($qm[1]);
+                $qNum = ($parsedNum > 0) ? $parsedNum : $qCounter++;
+                if ($parsedNum >= $qCounter) $qCounter = $parsedNum + 1;
                 $qText = trim($qm[2]);
 
                 if ($qText === '' && ($i + 1) < $totalLines) {
@@ -866,7 +910,8 @@ class ExamDB {
             // Options accumulating
             if ($currentQ) {
                 if ($currentTopic !== 'Fill in the Blanks' && $currentTopic !== 'True or False') {
-                    if (preg_match('/(?:^|\s)(?:[a-dA-D])[\.\:\)]/', $trim) || !empty($currentQ['opts_raw'])) {
+                    if (preg_match('/(?:^|\s)(?:[a-dA-D])[\.\:\)]/', $trim) || ($hasDotQuestions && preg_match('/(?:^|\s)[1-4]\)/', $trim)) || !empty($currentQ['opts_raw'])) {
+                        if (preg_match('/(?:^|\s)[1-4]\)/', $trim)) $usesNumericOptions = true;
                         $currentQ['opts_raw'] .= ' ' . $trim;
                     } else {
                         $currentQ['q'] .= ' ' . $trim;
@@ -918,10 +963,17 @@ class ExamDB {
                 $raw = trim($q['opts_raw']);
                 if (preg_match('/(?:^|\s)(?:a|A)[\.\:\)]\s*(.*?)\s+(?:b|B)[\.\:\)]\s*(.*?)\s+(?:c|C)[\.\:\)]\s*(.*?)\s+(?:d|D)[\.\:\)]\s*(.*)$/', $raw, $om)) {
                     $q['opts'] = [trim($om[1]), trim($om[2]), trim($om[3]), trim($om[4])];
+                } elseif (preg_match('/(?:^|\s)1\)\s*(.*?)\s+2\)\s*(.*?)\s+3\)\s*(.*?)\s+4\)\s*(.*)$/', $raw, $omNum)) {
+                    $q['opts'] = [trim($omNum[1]), trim($omNum[2]), trim($omNum[3]), trim($omNum[4])];
                 } else {
                     preg_match_all('/(?:\b|\()([a-dA-D])[\.\:\)]\s*(.*?)(?=(?:\s{2,}|\s+)(?:\b|\()[a-dA-D][\.\:\)]|$)/', $raw, $om2, PREG_SET_ORDER);
                     if (count($om2) >= 2) {
                         foreach ($om2 as $m) $q['opts'][] = trim($m[2]);
+                    } else {
+                        preg_match_all('/(?:^|\s)([1-4])\)\s*(.*?)(?=(?:\s+)[1-4]\)|$)/', $raw, $om3, PREG_SET_ORDER);
+                        if (count($om3) >= 2) {
+                            foreach ($om3 as $m) $q['opts'][] = trim($m[2]);
+                        }
                     }
                 }
                 unset($q['opts_raw']);
@@ -963,6 +1015,19 @@ class ExamDB {
             }
         }
         unset($q);
+
+        // Convert raw answer key map (handles 1-4 or A-D)
+        if (!empty($rawAnswerKeyMap)) {
+            $oneIndexedKeys = ($usesNumericOptions || $sawNumericKey4) && !$sawNumericKey0;
+            foreach ($rawAnswerKeyMap as $kNum => $kVal) {
+                if (is_numeric($kVal)) {
+                    $n = intval($kVal);
+                    $answerKeyMap[$kNum] = $oneIndexedKeys ? max(0, $n - 1) : max(0, $n);
+                } else {
+                    $answerKeyMap[$kNum] = max(0, ord($kVal) - 65);
+                }
+            }
+        }
 
         // Apply external answer key map if present
         if (!empty($answerKeyMap)) {

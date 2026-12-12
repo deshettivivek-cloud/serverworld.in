@@ -4,7 +4,14 @@ if(session_status() === PHP_SESSION_NONE){
 }
 $passFile = __DIR__ . '/admin_pass.txt';
 $PASS = file_exists($passFile) ? trim(file_get_contents($passFile)) : 'admin123';
-if(isset($_POST['pass'])){ if($_POST['pass']===$PASS){ $_SESSION['admin']=true; } }
+$loginError = '';
+if(isset($_POST['pass'])){
+    if(trim($_POST['pass']) === $PASS){
+        $_SESSION['admin'] = true;
+    } else {
+        $loginError = 'Incorrect password. Please try again.';
+    }
+}
 if(isset($_GET['logout'])){ session_destroy(); header('Location: admin.php'); exit; }
 $isAuth = !empty($_SESSION['admin']);
 
@@ -1233,6 +1240,9 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
     <form method="post" style="text-align:left">
       <label style="font-size:13px;font-weight:600">Password</label>
       <input type="password" name="pass" placeholder="Enter administrator password" required autofocus>
+      <?php if(!empty($loginError)): ?>
+        <div style="color:#dc2626;font-size:12px;font-weight:700;margin:6px 0"><?= htmlspecialchars($loginError, ENT_QUOTES, 'UTF-8') ?></div>
+      <?php endif; ?>
       <button class="btn btn-blue" style="width:100%;margin-top:12px;justify-content:center">Access Control Panel</button>
     </form>
   </div>

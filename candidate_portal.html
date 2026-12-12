@@ -5540,7 +5540,10 @@ function logFocusEventToBackend(eventType, details){
   }).catch(e => console.warn('Focus event log notice:', e));
 }
 
+const SERVERWORLD_TAB_DETECTION_ENABLED = false;
+
 function handleExamFocusLoss(reason){
+  if(!SERVERWORLD_TAB_DETECTION_ENABLED) return;
   if(!ServerWorldExamRunning || ServerWorldInternalDialogActive) return;
   let now = Date.now();
   if(now - ServerWorldLastFocusLost < 2000) return;
@@ -5571,6 +5574,7 @@ function handleExamFocusLoss(reason){
 }
 
 function onExamVisibilityChange(){
+  if(!SERVERWORLD_TAB_DETECTION_ENABLED) return;
   if(!ServerWorldExamRunning || ServerWorldInternalDialogActive) return;
   if(document.hidden || document.visibilityState === 'hidden'){
     if(ServerWorldBlurTimer){
@@ -5655,6 +5659,7 @@ function preventExamDrag(e){
 }
 
 function onExamWindowBlur(){
+  if(!SERVERWORLD_TAB_DETECTION_ENABLED) return;
   if(!ServerWorldExamRunning || ServerWorldInternalDialogActive) return;
 
   // If document is hidden (user switched tabs, minimized browser, or opened another app):

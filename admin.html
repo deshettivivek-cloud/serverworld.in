@@ -1792,6 +1792,8 @@ const extractJpegStreamsFromPdf = extractImagesFromPdf;
 async function parsePdfDocument(arrayBuffer) {
   let fullText = '';
   let extractedImages = extractImagesFromPdf(arrayBuffer) || [];
+  const pageDataList = [];
+  const questionCroppedImages = {};
 
   if (window.pdfjsLib) {
     try {
@@ -1800,17 +1802,97 @@ async function parsePdfDocument(arrayBuffer) {
         const page = await pdf.getPage(pageNum);
         const textContent = await page.getTextContent();
         let lastY = null;
-        let pageStr = '';
+        let currentLine = '';
+        let currentLineY = null;
+        const pageLines = [];
+
         for (const item of textContent.items) {
-          if (lastY !== null && Math.abs(item.transform[5] - lastY) > 5) {
-            pageStr += '\n';
-          } else if (pageStr.length > 0 && !pageStr.endsWith(' ') && !pageStr.endsWith('\n')) {
-            pageStr += ' ';
+          const itemY = item.transform[5];
+          if (lastY !== null && Math.abs(itemY - lastY) > 5) {
+            if (currentLine.trim()) {
+              pageLines.push({ text: currentLine.trim(), y: currentLineY });
+            }
+            currentLine = item.str;
+            currentLineY = itemY;
+          } else {
+            if (currentLine.length > 0 && !currentLine.endsWith(' ') && !item.str.startsWith(' ')) {
+              currentLine += ' ';
+            }
+            currentLine += item.str;
+            if (currentLineY === null) currentLineY = itemY;
           }
-          pageStr += item.str;
-          lastY = item.transform[5];
+          lastY = itemY;
         }
+        if (currentLine.trim()) {
+          pageLines.push({ text: currentLine.trim(), y: currentLineY });
+        }
+
+        const pageStr = pageLines.map(l => l.text).join('\n');
         fullText += pageStr + '\n\n';
+        pageDataList.push({ pageNum, page, pageLines });
+      }
+
+      // Detect Equation-Editor / Symbol-font PDFs (e.g., JEE/Mains Maths/Physics/Chemistry)
+      const hasGarbledMath = /[\uE000-\uF8FF\uFFFD]/.test(fullText);
+      const hasDotQuestions = /^\s*(?:Q(?:uestion)?[\.\s]*)?\d+\.\s+\S/m.test(fullText);
+      const hasNumericOpts = /(?:^|\s)1\)\s*\S+.*(?:^|\s)2\)/m.test(fullText);
+
+      if (hasDotQuestions && (hasGarbledMath || hasNumericOpts)) {
+        const scale = 1.5;
+        for (const pInfo of pageDataList) {
+          const anchors = [];
+          let stopY = null;
+          for (const line of pInfo.pageLines) {
+            if (/^(?:KEYS|Answer\s*Key)\b/i.test(line.text)) {
+              if (anchors.length > 0 && stopY === null) stopY = line.y;
+              continue;
+            }
+            const qm = line.text.match(/^(?:Q(?:uestion)?[\.\s]*)?(\d+)\.\s*(.*)$/i);
+            if (qm && line.text.length > 3) {
+              const qNum = parseInt(qm[1]);
+              if (qNum >= 1 && qNum <= 300) {
+                anchors.push({ qNum, y: line.y });
+              }
+            }
+          }
+
+          if (anchors.length > 0) {
+            // Sort top-to-bottom in PDF coordinates (higher Y is higher on page)
+            anchors.sort((a, b) => b.y - a.y);
+            const viewport = pInfo.page.getViewport({ scale });
+            const canvas = document.createElement('canvas');
+            canvas.width = viewport.width;
+            canvas.height = viewport.height;
+            const ctx = canvas.getContext('2d');
+            await pInfo.page.render({ canvasContext: ctx, viewport }).promise;
+
+            for (let idx = 0; idx < anchors.length; idx++) {
+              const cur = anchors[idx];
+              const next = anchors[idx + 1];
+              const pdfTopY = cur.y + 16;
+              let pdfBottomY = next ? (next.y + 14) : (stopY ? (stopY + 10) : 32);
+              if (stopY && next && stopY < cur.y && stopY > next.y) {
+                pdfBottomY = stopY + 10;
+              }
+
+              const pxTop = Math.max(0, Math.floor(viewport.height - pdfTopY * scale));
+              const pxBottom = Math.min(canvas.height, Math.ceil(viewport.height - pdfBottomY * scale));
+              const cropH = pxBottom - pxTop;
+              if (cropH >= 24) {
+                const cropCanvas = document.createElement('canvas');
+                cropCanvas.width = canvas.width;
+                cropCanvas.height = cropH;
+                const cropCtx = cropCanvas.getContext('2d');
+                cropCtx.fillStyle = '#ffffff';
+                cropCtx.fillRect(0, 0, cropCanvas.width, cropCanvas.height);
+                cropCtx.drawImage(canvas, 0, pxTop, canvas.width, cropH, 0, 0, canvas.width, cropH);
+                const imgUrl = cropCanvas.toDataURL('image/jpeg', 0.85);
+                questionCroppedImages[cur.qNum] = imgUrl;
+                extractedImages.push(imgUrl);
+              }
+            }
+          }
+        }
       }
 
       // If document is a scanned PDF (minimal selectable text and no embedded images), render pages to canvas
@@ -1831,11 +1913,11 @@ async function parsePdfDocument(arrayBuffer) {
     }
   }
 
-  const questions = parseQuestionsFromTextAndImages(fullText, extractedImages);
+  const questions = parseQuestionsFromTextAndImages(fullText, extractedImages, questionCroppedImages);
   return { text: fullText, images: extractedImages, questions: questions };
 }
 
-function parseQuestionsFromTextAndImages(text, extractedImages = []) {
+function parseQuestionsFromTextAndImages(text, extractedImages = [], questionCroppedImages = {}) {
   if (!text) return [];
   text = text.trim();
 
@@ -1978,9 +2060,13 @@ function parseQuestionsFromTextAndImages(text, extractedImages = []) {
   const questions = [];
   let currentQ = null;
   let qCounter = 1;
-  const answerKeyMap = {};
+  const rawAnswerKeyMap = {};
+  let sawNumericKey4 = false;
+  let sawNumericKey0 = false;
+  let usesNumericOptions = false;
   let inAnswerKey = false;
   let currentPassage = '';
+  const hasDotQuestions = /^\s*(?:Q(?:uestion)?[\.\s]*)?\d+\.\s+\S/m.test(text);
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i].trim();
@@ -1988,27 +2074,64 @@ function parseQuestionsFromTextAndImages(text, extractedImages = []) {
 
     if (/^Page\s+\d+/i.test(rawLine) || /^SERVER\s+WORLD/i.test(rawLine) || /^_{3,}$/.test(rawLine)) continue;
 
-    if (/^(?:Answer\s*Key|Answers?|Solutions?)\b/i.test(rawLine)) {
+    if (/^(?:SR\s+)?(?:MPC|BIPC|MATHS|MATHEMATICS|PHYSICS|CHEMISTRY|BIOLOGY|BOTANY|ZOOLOGY)\b/i.test(rawLine) && rawLine.length < 50) {
+      inAnswerKey = false;
+      if (currentQ) { finalizeQuestion(currentQ, questions); currentQ = null; }
+      continue;
+    }
+
+    if (/^(?:KEYS|Answer\s*Key|Answers?|Solutions?)\b/i.test(rawLine)) {
       inAnswerKey = true;
       if (currentQ) { finalizeQuestion(currentQ, questions); currentQ = null; }
       continue;
     }
+
     if (inAnswerKey) {
-      const akm = rawLine.match(/(?:Q(?:uestion)?[\.\s]*)?(\d+)[\.\:\-\)]\s*([A-Da-d0-4])/i);
-      if (akm) {
-        const qNum = parseInt(akm[1]);
-        const val = akm[2].toUpperCase();
-        answerKeyMap[qNum] = isNaN(val) ? (val.charCodeAt(0) - 65) : parseInt(val);
+      // Exit answer key mode if a new subject header or full numbered question appears (e.g., "Sr MATHS II B" / "13. Let a straight line...")
+      if (/^(?:SR\s+)?(?:MATHS|MATHEMATICS|PHYSICS|CHEMISTRY|BIOLOGY|BOTANY|ZOOLOGY|ENGLISH|GENERAL\s+STUDIES)\b/i.test(rawLine)) {
+        inAnswerKey = false;
+        continue;
       }
+      if (/^(?:Q(?:uestion)?[\.\s]*)?\d+\.\s+[A-Za-z(]/.test(rawLine) && rawLine.length > 15) {
+        inAnswerKey = false;
+      } else {
+        const keyPairs = [...rawLine.matchAll(/(?:Q(?:uestion)?[\.\s]*)?(\d+)\s*[\.\:\-\)]\s*([A-Da-d0-4])(?=\s|$|\b)/gi)];
+        if (keyPairs.length > 0) {
+          keyPairs.forEach(akm => {
+            const qNum = parseInt(akm[1]);
+            const val = akm[2].toUpperCase();
+            if (val === '4') sawNumericKey4 = true;
+            if (val === '0') sawNumericKey0 = true;
+            rawAnswerKeyMap[qNum] = val;
+          });
+        }
+        continue;
+      }
+    }
+
+    // Detect numeric options like "1) 36 2) 25 3) 49 4) 16" or "1) ..." when inside a dot-question paper
+    const isNumericOptionLine = currentQ && (
+      /^[1-4]\)\s*/.test(rawLine) && (
+        hasDotQuestions ||
+        /(?:^|\s)[2-4]\)\s*/.test(rawLine) ||
+        currentQ.opts_raw !== '' ||
+        currentQ.num > 4
+      )
+    );
+
+    if (isNumericOptionLine) {
+      usesNumericOptions = true;
+      currentQ.opts_raw += ' ' + rawLine;
       continue;
     }
 
     const qMatch = rawLine.match(/^(?:Q(?:uestion)?[\.\s]*)?(\d+)[\.\:\)\\\/\-]\s*(.*)$/i);
     if (qMatch && !/^[A-Da-d][\.\)]/.test(rawLine)) {
       if (currentQ) { finalizeQuestion(currentQ, questions); currentQ = null; }
+      const parsedNum = parseInt(qMatch[1]);
       let qText = qMatch[2] ? qMatch[2].trim() : '';
       currentQ = {
-        num: qCounter++,
+        num: (!isNaN(parsedNum) && parsedNum > 0) ? parsedNum : qCounter++,
         q: qText,
         opts_raw: '',
         opts: [],
@@ -2017,10 +2140,11 @@ function parseQuestionsFromTextAndImages(text, extractedImages = []) {
         explanation: '',
         passage: currentPassage
       };
+      if (!isNaN(parsedNum) && parsedNum >= qCounter) qCounter = parsedNum + 1;
       continue;
     }
 
-    const ansMatch = rawLine.match(/^(?:Ans(?:wer)?|Correct(?:\s*Answer)?|Key)\s*[\:\-]\s*\(?([A-Da-d0-3])\)?/i);
+    const ansMatch = rawLine.match(/^(?:Ans(?:wer)?|Correct(?:\s*Answer)?|Key)\s*[\:\-]\s*\(?([A-Da-d0-4])\)?/i);
     if (ansMatch && currentQ) {
       const val = ansMatch[1].toUpperCase();
       currentQ.ans = isNaN(val) ? Math.max(0, val.charCodeAt(0) - 65) : parseInt(val);
@@ -2034,7 +2158,8 @@ function parseQuestionsFromTextAndImages(text, extractedImages = []) {
     }
 
     if (currentQ) {
-      if (/(?:^|\s)[A-Da-d][\.\:\)]/.test(rawLine) || currentQ.opts_raw) {
+      if (/(?:^|\s)[A-Da-d][\.\:\)]/.test(rawLine) || (hasDotQuestions && /(?:^|\s)[1-4]\)/.test(rawLine)) || currentQ.opts_raw) {
+        if (/(?:^|\s)[1-4]\)/.test(rawLine)) usesNumericOptions = true;
         currentQ.opts_raw += ' ' + rawLine;
       } else {
         currentQ.q += ' ' + rawLine;
@@ -2044,13 +2169,38 @@ function parseQuestionsFromTextAndImages(text, extractedImages = []) {
 
   if (currentQ) finalizeQuestion(currentQ, questions);
 
+  // Convert rawAnswerKeyMap (1-4 if numeric options / saw '4' without '0', or A-D)
+  const oneIndexedKeys = (usesNumericOptions || sawNumericKey4) && !sawNumericKey0;
+  const answerKeyMap = {};
+  Object.keys(rawAnswerKeyMap).forEach(k => {
+    const val = rawAnswerKeyMap[k];
+    if (isNaN(val)) {
+      answerKeyMap[k] = Math.max(0, val.charCodeAt(0) - 65);
+    } else {
+      const n = parseInt(val);
+      answerKeyMap[k] = oneIndexedKeys ? Math.max(0, n - 1) : Math.max(0, n);
+    }
+  });
+
   questions.forEach(q => {
     if (answerKeyMap[q.num] !== undefined) {
       q.ans = answerKeyMap[q.num];
     }
+    if (questionCroppedImages && questionCroppedImages[q.num]) {
+      q.image = questionCroppedImages[q.num];
+      // Clean up garbled Equation-Editor / Symbol-font glyphs when the cropped question image is attached
+      if (/[\uE000-\uF8FF\uFFFD]/.test(q.q)) {
+        q.q = `Question ${q.num}: Refer to the question & equations shown in the image below.`;
+      }
+      if (q.opts && q.opts.some(o => /[\uE000-\uF8FF\uFFFD]/.test(o))) {
+        q.opts = ['Option 1', 'Option 2', 'Option 3', 'Option 4'];
+      }
+    }
   });
 
-  attachImagesToQuestions(questions, extractedImages);
+  if (!questionCroppedImages || Object.keys(questionCroppedImages).length === 0) {
+    attachImagesToQuestions(questions, extractedImages);
+  }
 
   if (questions.length === 0 && extractedImages.length > 0) {
     extractedImages.forEach((img, idx) => {
@@ -2078,7 +2228,7 @@ function finalizeQuestion(qObj, questionsList) {
     }
   }
   if (!qObj.opts || qObj.opts.length === 0) {
-    qObj.opts = ['Option A', 'Option B', 'Option C', 'Option D'];
+    qObj.opts = ['Option 1', 'Option 2', 'Option 3', 'Option 4'];
   }
   delete qObj.opts_raw;
   questionsList.push(qObj);
