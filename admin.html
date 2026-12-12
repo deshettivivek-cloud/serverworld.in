@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Server World - Examination Administration</title>
 <link rel="icon" type="image/jpeg" href="logo.jpg">
+<link rel="stylesheet" href="assets/katex/katex.min.css">
 <style>
 body{font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#f8fafc;margin:0;color:#1e293b}
 header{background:#1565D8;color:#fff;padding:16px 24px;display:flex;justify-content:space-between;align-items:center;box-shadow:0 1px 3px rgba(0,0,0,.1)}
@@ -709,27 +710,59 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
   </div>
 </div>
 
-<!-- 2. EDIT SINGLE QUESTION MODAL -->
+<!-- 2. EDIT SINGLE QUESTION MODAL (WITH LIVE STUDENT PREVIEW & OPTION IMAGES) -->
 <div id="editQModal" class="modal-overlay" style="z-index:10001">
-  <div class="modal-content" style="max-width:600px">
+  <div class="modal-content" style="max-width:780px;max-height:92vh;overflow-y:auto">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
-      <h3 style="margin:0;color:#1565D8">Edit Question</h3>
+      <h3 style="margin:0;color:#1565D8">Edit &amp; Verify Question</h3>
       <button onclick="closeEditQModal()" style="border:none;background:none;font-size:20px;cursor:pointer">&times;</button>
     </div>
     <form onsubmit="handleSaveEditQuestion(event)">
       <input type="hidden" id="eqExamId">
       <input type="hidden" id="eqQIndex">
-      <label style="font-size:12px;font-weight:600">Question Text</label>
-      <textarea id="eqText" rows="3" required></textarea>
+      <label style="font-size:12px;font-weight:600">Question Text (Supports LaTeX <code>$...$</code> / <code>$$\ce{...}$$</code>)</label>
+      <textarea id="eqText" rows="3" oninput="updateEqLivePreview()" required></textarea>
       <label style="font-size:12px;font-weight:600;margin-top:4px;display:block">📖 Reference Passage / Comprehension Paragraph</label>
-      <textarea id="eqPassage" rows="2"></textarea>
+      <textarea id="eqPassage" rows="2" oninput="updateEqLivePreview()"></textarea>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-        <div><label style="font-size:12px;font-weight:600">Option A</label><input id="eqOptA" required></div>
-        <div><label style="font-size:12px;font-weight:600">Option B</label><input id="eqOptB"></div>
-        <div><label style="font-size:12px;font-weight:600">Option C</label><input id="eqOptC"></div>
-        <div><label style="font-size:12px;font-weight:600">Option D</label><input id="eqOptD"></div>
+        <div>
+          <label style="font-size:12px;font-weight:600">Option A (Text / Math)</label>
+          <input id="eqOptA" oninput="updateEqLivePreview()" required>
+          <div style="display:flex;gap:4px;align-items:center">
+            <input type="text" id="eqOptImgA" placeholder="Option A image URL/base64" style="font-size:11px;margin:0" oninput="updateEqLivePreview()">
+            <input type="file" id="eqOptFileA" accept="image/*" style="display:none" onchange="handleEqOptImageUpload(this, 'eqOptImgA')">
+            <button type="button" class="btn" style="padding:4px 8px;font-size:11px;background:#e2e8f0" onclick="document.getElementById('eqOptFileA').click()">📷</button>
+          </div>
+        </div>
+        <div>
+          <label style="font-size:12px;font-weight:600">Option B (Text / Math)</label>
+          <input id="eqOptB" oninput="updateEqLivePreview()">
+          <div style="display:flex;gap:4px;align-items:center">
+            <input type="text" id="eqOptImgB" placeholder="Option B image URL/base64" style="font-size:11px;margin:0" oninput="updateEqLivePreview()">
+            <input type="file" id="eqOptFileB" accept="image/*" style="display:none" onchange="handleEqOptImageUpload(this, 'eqOptImgB')">
+            <button type="button" class="btn" style="padding:4px 8px;font-size:11px;background:#e2e8f0" onclick="document.getElementById('eqOptFileB').click()">📷</button>
+          </div>
+        </div>
+        <div>
+          <label style="font-size:12px;font-weight:600">Option C (Text / Math)</label>
+          <input id="eqOptC" oninput="updateEqLivePreview()">
+          <div style="display:flex;gap:4px;align-items:center">
+            <input type="text" id="eqOptImgC" placeholder="Option C image URL/base64" style="font-size:11px;margin:0" oninput="updateEqLivePreview()">
+            <input type="file" id="eqOptFileC" accept="image/*" style="display:none" onchange="handleEqOptImageUpload(this, 'eqOptImgC')">
+            <button type="button" class="btn" style="padding:4px 8px;font-size:11px;background:#e2e8f0" onclick="document.getElementById('eqOptFileC').click()">📷</button>
+          </div>
+        </div>
+        <div>
+          <label style="font-size:12px;font-weight:600">Option D (Text / Math)</label>
+          <input id="eqOptD" oninput="updateEqLivePreview()">
+          <div style="display:flex;gap:4px;align-items:center">
+            <input type="text" id="eqOptImgD" placeholder="Option D image URL/base64" style="font-size:11px;margin:0" oninput="updateEqLivePreview()">
+            <input type="file" id="eqOptFileD" accept="image/*" style="display:none" onchange="handleEqOptImageUpload(this, 'eqOptImgD')">
+            <button type="button" class="btn" style="padding:4px 8px;font-size:11px;background:#e2e8f0" onclick="document.getElementById('eqOptFileD').click()">📷</button>
+          </div>
+        </div>
       </div>
-      <div style="display:flex;gap:10px;margin-top:6px">
+      <div style="display:flex;gap:10px;margin-top:8px">
         <div style="flex:1">
           <label style="font-size:12px;font-weight:600">Correct Answer</label>
           <select id="eqAns">
@@ -739,9 +772,16 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
             <option value="3">Option D</option>
           </select>
         </div>
-        <div style="width:120px">
+        <div style="width:110px">
           <label style="font-size:12px;font-weight:600">Marks</label>
           <input type="number" step="0.25" id="eqMarks" required>
+        </div>
+        <div style="width:160px">
+          <label style="font-size:12px;font-weight:600">Verification Status</label>
+          <select id="eqReviewStatus">
+            <option value="verified">✓ Verified</option>
+            <option value="needs_review">⚠️ Needs Review</option>
+          </select>
         </div>
       </div>
       <label style="font-size:12px;font-weight:600">Explanation</label>
@@ -749,13 +789,17 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
       <div style="margin-top:6px">
         <label style="font-size:12px;font-weight:600;display:block">Question Diagram / Image</label>
         <div style="display:flex;gap:6px;align-items:center">
-          <input type="text" id="eqImage" placeholder="data:image/... or URL" style="flex:1;font-size:12px" oninput="updateEqImagePreview(this.value)">
+          <input type="text" id="eqImage" placeholder="data:image/... or URL" style="flex:1;font-size:12px" oninput="updateEqImagePreview(this.value);updateEqLivePreview()">
           <input type="file" id="eqImageFileInput" accept="image/*" style="display:none" onchange="handleEqImageUpload(this)">
           <button type="button" class="btn btn-blue" onclick="document.getElementById('eqImageFileInput').click()" style="padding:6px 12px;font-size:12px;white-space:nowrap">📷 Pick Image</button>
         </div>
         <div id="eqImagePreviewBox" style="display:none;margin-top:6px;text-align:center;padding:8px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px">
           <img id="eqImagePreview" style="max-height:140px;border-radius:4px" alt="Preview">
         </div>
+      </div>
+      <div style="margin-top:10px;background:#f8fafc;border:1.5px solid #cbd5e1;border-radius:8px;padding:12px">
+        <div style="font-size:12px;font-weight:800;color:#0369a1;margin-bottom:6px">👁️ Live Student-View Preview (Native Math, Chemistry &amp; Diagrams)</div>
+        <div id="eqLiveStudentPreview" style="font-size:13px;background:#fff;padding:10px;border-radius:6px;border:1px solid #e2e8f0"></div>
       </div>
       <div style="display:flex;gap:8px;margin-top:16px">
         <button type="button" class="btn" style="background:#e2e8f0;color:#1e293b" onclick="closeEditQModal()">Cancel</button>
@@ -1002,15 +1046,19 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
   </div>
 </div>
 
-<!-- ==================== JAVASCRIPT ENGINE, PDF.JS, SHEETJS & SUPABASE CLOUD ==================== -->
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<!-- ==================== JAVASCRIPT ENGINE, PDF.JS, SHEETJS, KATEX & SUPABASE CLOUD ==================== -->
+<script src="assets/xlsx/xlsx.full.min.js"></script>
+<script src="assets/pdfjs/pdf.min.js"></script>
 <script>
   if (window.pdfjsLib) {
-    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/pdfjs/pdf.worker.min.js';
   }
 </script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="assets/katex/katex.min.js"></script>
+<script src="assets/katex/contrib/mhchem.min.js"></script>
+<script src="assets/katex/contrib/auto-render.min.js"></script>
+<script src="assets/sw_question_renderer.js"></script>
+<script src="assets/supabase/supabase.min.js"></script>
 <script src="supabase_client.js"></script>
 <script>
 // DEFAULT SEED DATA
@@ -1789,11 +1837,126 @@ function extractImagesFromPdf(arrayBuffer) {
 }
 const extractJpegStreamsFromPdf = extractImagesFromPdf;
 
+function trimCanvasVertical(srcCanvas, pad = 8) {
+  const w = srcCanvas.width;
+  const h = srcCanvas.height;
+  const ctx = srcCanvas.getContext('2d');
+  const imgData = ctx.getImageData(0, 0, w, h).data;
+  // Ignore outer 45px left/right border frame when scanning for content
+  const scanLeft = Math.min(45, Math.floor(w * 0.08));
+  const scanRight = Math.max(scanLeft + 1, w - scanLeft);
+
+  let top = 0;
+  let bottom = h - 1;
+  const isRowBlank = (y) => {
+    const rowOff = y * w * 4;
+    for (let x = scanLeft; x < scanRight; x += 2) {
+      const i = rowOff + x * 4;
+      if (imgData[i] < 242 || imgData[i + 1] < 242 || imgData[i + 2] < 242) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  while (top < h && isRowBlank(top)) top++;
+  while (bottom > top && isRowBlank(bottom)) bottom--;
+
+  if (bottom <= top) return srcCanvas;
+  const t = Math.max(0, top - pad);
+  const b = Math.min(h - 1, bottom + pad);
+  const outH = b - t + 1;
+  const out = document.createElement('canvas');
+  out.width = w;
+  out.height = outH;
+  const outCtx = out.getContext('2d');
+  outCtx.fillStyle = '#ffffff';
+  outCtx.fillRect(0, 0, w, outH);
+  outCtx.drawImage(srcCanvas, 0, t, w, outH, 0, 0, w, outH);
+  return out;
+}
+
+function stitchCanvasesVertical(c1, c2) {
+  const w = Math.max(c1.width, c2.width);
+  const h = c1.height + c2.height + 4;
+  const out = document.createElement('canvas');
+  out.width = w;
+  out.height = h;
+  const ctx = out.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(c1, 0, 0);
+  ctx.drawImage(c2, 0, c1.height + 4);
+  return out;
+}
+
+function extractGraphicalOptionsFromPage(pageItems, pageCanvas, viewport, scale, yTop, yBottom) {
+  // Look for 1) 2) 3) 4) markers in [yBottom, yTop] where text between markers is empty/short (graphical options like Q60)
+  const markers = [];
+  for (const it of pageItems) {
+    if (it.y <= yTop && it.y >= yBottom) {
+      const m = it.str.trim().match(/^([1-4])\)$/);
+      if (m) {
+        markers.push({ idx: parseInt(m[1]), x: it.x, y: it.y, w: it.w || 12 });
+      }
+    }
+  }
+  if (markers.length !== 4) return null;
+  markers.sort((a, b) => a.idx - b.idx);
+  if (markers[0].idx !== 1 || markers[1].idx !== 2 || markers[2].idx !== 3 || markers[3].idx !== 4) return null;
+
+  // Check if all 4 markers sit roughly on one horizontal row (within 22pt) and have wide gaps
+  const minY = Math.min(...markers.map(m => m.y));
+  const maxY = Math.max(...markers.map(m => m.y));
+  if (maxY - minY > 22) return null;
+
+  // Verify no substantial option text sits on the same row between markers
+  let inlineTextLen = 0;
+  for (const it of pageItems) {
+    if (Math.abs(it.y - minY) <= 14) {
+      const t = it.str.trim();
+      if (t && !/^[1-4]\)$/.test(t)) inlineTextLen += t.length;
+    }
+  }
+  if (inlineTextLen > 12) return null;
+
+  // Crop each option box around the row
+  markers.sort((a, b) => a.x - b.x);
+  const optTopPdf = Math.min(yTop, maxY + 46);
+  const optBottomPdf = Math.max(yBottom, minY - 32);
+  const pxTop = Math.max(0, Math.floor(viewport.height - optTopPdf * scale));
+  const pxBottom = Math.min(pageCanvas.height, Math.ceil(viewport.height - optBottomPdf * scale));
+  const cropH = pxBottom - pxTop;
+  if (cropH < 30) return null;
+
+  const optImages = [];
+  for (let i = 0; i < 4; i++) {
+    const startX = Math.max(0, Math.floor((markers[i].x + markers[i].w + 2) * scale));
+    const endX = (i < 3)
+      ? Math.max(startX + 20, Math.floor((markers[i + 1].x - 4) * scale))
+      : Math.min(pageCanvas.width - 30, Math.floor((markers[i].x + 125) * scale));
+    const cropW = endX - startX;
+    if (cropW < 20) return null;
+
+    const c = document.createElement('canvas');
+    c.width = cropW;
+    c.height = cropH;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, cropW, cropH);
+    ctx.drawImage(pageCanvas, startX, pxTop, cropW, cropH, 0, 0, cropW, cropH);
+    const trimmed = trimCanvasVertical(c, 4);
+    optImages.push(trimmed.toDataURL('image/png'));
+  }
+  return { optImages, stemBottomPdf: optTopPdf + 4 };
+}
+
 async function parsePdfDocument(arrayBuffer) {
   let fullText = '';
   let extractedImages = extractImagesFromPdf(arrayBuffer) || [];
   const pageDataList = [];
   const questionCroppedImages = {};
+  const optionCroppedImages = {};
 
   if (window.pdfjsLib) {
     try {
@@ -1805,9 +1968,12 @@ async function parsePdfDocument(arrayBuffer) {
         let currentLine = '';
         let currentLineY = null;
         const pageLines = [];
+        const pageItems = [];
 
         for (const item of textContent.items) {
           const itemY = item.transform[5];
+          const itemX = item.transform[4];
+          pageItems.push({ str: item.str, x: itemX, y: itemY, w: item.width || 0 });
           if (lastY !== null && Math.abs(itemY - lastY) > 5) {
             if (currentLine.trim()) {
               pageLines.push({ text: currentLine.trim(), y: currentLineY });
@@ -1829,7 +1995,7 @@ async function parsePdfDocument(arrayBuffer) {
 
         const pageStr = pageLines.map(l => l.text).join('\n');
         fullText += pageStr + '\n\n';
-        pageDataList.push({ pageNum, page, pageLines });
+        pageDataList.push({ pageNum, page, pageLines, pageItems });
       }
 
       // Detect Equation-Editor / Symbol-font PDFs (e.g., JEE/Mains Maths/Physics/Chemistry)
@@ -1839,12 +2005,26 @@ async function parsePdfDocument(arrayBuffer) {
 
       if (hasDotQuestions && (hasGarbledMath || hasNumericOpts)) {
         const scale = 1.5;
+        const renderedCache = {};
+        const getRenderedPage = async (pInfo) => {
+          if (renderedCache[pInfo.pageNum]) return renderedCache[pInfo.pageNum];
+          const viewport = pInfo.page.getViewport({ scale });
+          const canvas = document.createElement('canvas');
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          const ctx = canvas.getContext('2d');
+          await pInfo.page.render({ canvasContext: ctx, viewport }).promise;
+          renderedCache[pInfo.pageNum] = { canvas, viewport };
+          return renderedCache[pInfo.pageNum];
+        };
+
+        // Pre-compute question anchors per page
         for (const pInfo of pageDataList) {
           const anchors = [];
           let stopY = null;
           for (const line of pInfo.pageLines) {
             if (/^(?:KEYS|Answer\s*Key)\b/i.test(line.text)) {
-              if (anchors.length > 0 && stopY === null) stopY = line.y;
+              if (stopY === null) stopY = line.y;
               continue;
             }
             const qm = line.text.match(/^(?:Q(?:uestion)?[\.\s]*)?(\d+)\.(?:\s+.*)?$/i);
@@ -1855,41 +2035,85 @@ async function parsePdfDocument(arrayBuffer) {
               }
             }
           }
+          anchors.sort((a, b) => b.y - a.y);
+          pInfo.anchors = anchors;
+          pInfo.stopY = stopY;
+        }
 
-          if (anchors.length > 0) {
-            // Sort top-to-bottom in PDF coordinates (higher Y is higher on page)
-            anchors.sort((a, b) => b.y - a.y);
-            const viewport = pInfo.page.getViewport({ scale });
-            const canvas = document.createElement('canvas');
-            canvas.width = viewport.width;
-            canvas.height = viewport.height;
-            const ctx = canvas.getContext('2d');
-            await pInfo.page.render({ canvasContext: ctx, viewport }).promise;
+        for (let pIdx = 0; pIdx < pageDataList.length; pIdx++) {
+          const pInfo = pageDataList[pIdx];
+          const anchors = pInfo.anchors;
+          if (!anchors || anchors.length === 0) continue;
 
-            for (let idx = 0; idx < anchors.length; idx++) {
-              const cur = anchors[idx];
-              const next = anchors[idx + 1];
-              const pdfTopY = cur.y + 16;
-              let pdfBottomY = next ? (next.y + 14) : (stopY ? (stopY + 10) : 32);
-              if (stopY && next && stopY < cur.y && stopY > next.y) {
-                pdfBottomY = stopY + 10;
+          const { canvas, viewport } = await getRenderedPage(pInfo);
+
+          for (let idx = 0; idx < anchors.length; idx++) {
+            const cur = anchors[idx];
+            const next = anchors[idx + 1];
+            const pdfTopY = cur.y + 16;
+            let pdfBottomY = next ? (next.y + 14) : (pInfo.stopY ? (pInfo.stopY + 10) : 42);
+            if (pInfo.stopY && next && pInfo.stopY < cur.y && pInfo.stopY > next.y) {
+              pdfBottomY = pInfo.stopY + 10;
+            }
+
+            // Detect graphical answer options (e.g., Q60 chemical structures)
+            const gfxOpts = extractGraphicalOptionsFromPage(pInfo.pageItems, canvas, viewport, scale, pdfTopY, pdfBottomY);
+            if (gfxOpts && gfxOpts.optImages) {
+              optionCroppedImages[cur.qNum] = gfxOpts.optImages;
+              pdfBottomY = Math.max(pdfBottomY, gfxOpts.stemBottomPdf);
+            }
+
+            const pxTop = Math.max(0, Math.floor(viewport.height - pdfTopY * scale));
+            const pxBottom = Math.min(canvas.height, Math.ceil(viewport.height - pdfBottomY * scale));
+            const cropH = pxBottom - pxTop;
+            let qCanvas = null;
+            if (cropH >= 35) {
+              const rawCanvas = document.createElement('canvas');
+              rawCanvas.width = canvas.width;
+              rawCanvas.height = cropH;
+              const rawCtx = rawCanvas.getContext('2d');
+              rawCtx.fillStyle = '#ffffff';
+              rawCtx.fillRect(0, 0, rawCanvas.width, rawCanvas.height);
+              rawCtx.drawImage(canvas, 0, pxTop, canvas.width, cropH, 0, 0, canvas.width, cropH);
+              qCanvas = trimCanvasVertical(rawCanvas, 8);
+            }
+
+            // Cross-page continuation stitching (e.g., Q23, Q32, Q62)
+            if (idx === anchors.length - 1 && !pInfo.stopY && pIdx + 1 < pageDataList.length) {
+              const nextPInfo = pageDataList[pIdx + 1];
+              const nextFirstAnchor = (nextPInfo.anchors && nextPInfo.anchors.length > 0) ? nextPInfo.anchors[0] : null;
+              const nextLimitY = nextFirstAnchor ? (nextFirstAnchor.y + 12) : (nextPInfo.stopY ? nextPInfo.stopY + 10 : 42);
+              const contLines = nextPInfo.pageLines.filter(l =>
+                l.y > nextLimitY &&
+                l.y < 795 &&
+                !/^\d{1,3}$/.test(l.text) &&
+                !/^(?:KEYS|Answer\s*Key|SR\s+(?:MATHS|PHYSICS|CHEMISTRY))\b/i.test(l.text)
+              );
+              if (contLines.length > 0) {
+                const contTopY = Math.max(...contLines.map(l => l.y)) + 16;
+                const contBottomY = nextLimitY;
+                const nextRend = await getRenderedPage(nextPInfo);
+                const nPxTop = Math.max(0, Math.floor(nextRend.viewport.height - contTopY * scale));
+                const nPxBottom = Math.min(nextRend.canvas.height, Math.ceil(nextRend.viewport.height - contBottomY * scale));
+                const nCropH = nPxBottom - nPxTop;
+                if (nCropH >= 24) {
+                  const contRaw = document.createElement('canvas');
+                  contRaw.width = nextRend.canvas.width;
+                  contRaw.height = nCropH;
+                  const contCtx = contRaw.getContext('2d');
+                  contCtx.fillStyle = '#ffffff';
+                  contCtx.fillRect(0, 0, contRaw.width, contRaw.height);
+                  contCtx.drawImage(nextRend.canvas, 0, nPxTop, nextRend.canvas.width, nCropH, 0, 0, nextRend.canvas.width, nCropH);
+                  const contTrimmed = trimCanvasVertical(contRaw, 8);
+                  qCanvas = qCanvas ? stitchCanvasesVertical(qCanvas, contTrimmed) : contTrimmed;
+                }
               }
+            }
 
-              const pxTop = Math.max(0, Math.floor(viewport.height - pdfTopY * scale));
-              const pxBottom = Math.min(canvas.height, Math.ceil(viewport.height - pdfBottomY * scale));
-              const cropH = pxBottom - pxTop;
-              if (cropH >= 55) {
-                const cropCanvas = document.createElement('canvas');
-                cropCanvas.width = canvas.width;
-                cropCanvas.height = cropH;
-                const cropCtx = cropCanvas.getContext('2d');
-                cropCtx.fillStyle = '#ffffff';
-                cropCtx.fillRect(0, 0, cropCanvas.width, cropCanvas.height);
-                cropCtx.drawImage(canvas, 0, pxTop, canvas.width, cropH, 0, 0, canvas.width, cropH);
-                const imgUrl = cropCanvas.toDataURL('image/jpeg', 0.85);
-                questionCroppedImages[cur.qNum] = imgUrl;
-                extractedImages.push(imgUrl);
-              }
+            if (qCanvas && qCanvas.height >= 40) {
+              const imgUrl = qCanvas.toDataURL('image/jpeg', 0.88);
+              questionCroppedImages[cur.qNum] = imgUrl;
+              extractedImages.push(imgUrl);
             }
           }
         }
@@ -1919,11 +2143,11 @@ async function parsePdfDocument(arrayBuffer) {
     }
   }
 
-  const questions = parseQuestionsFromTextAndImages(fullText, extractedImages, questionCroppedImages);
+  const questions = parseQuestionsFromTextAndImages(fullText, extractedImages, questionCroppedImages, optionCroppedImages);
   return { text: fullText, images: extractedImages, questions: questions };
 }
 
-function parseQuestionsFromTextAndImages(text, extractedImages = [], questionCroppedImages = {}) {
+function parseQuestionsFromTextAndImages(text, extractedImages = [], questionCroppedImages = {}, optionCroppedImages = {}) {
   if (!text) return [];
   text = text.trim();
 
@@ -2072,16 +2296,18 @@ function parseQuestionsFromTextAndImages(text, extractedImages = [], questionCro
   let usesNumericOptions = false;
   let inAnswerKey = false;
   let currentPassage = '';
+  let currentSubject = 'General';
   const hasDotQuestions = /^\s*(?:Q(?:uestion)?[\.\s]*)?\d+\.\s+\S/m.test(text);
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i].trim();
     if (!rawLine) continue;
 
-    if (/^Page\s+\d+/i.test(rawLine) || /^SERVER\s+WORLD/i.test(rawLine) || /^_{3,}$/.test(rawLine)) continue;
+    if (/^Page\s+\d+/i.test(rawLine) || /^SERVER\s+WORLD/i.test(rawLine) || /^_{3,}$/.test(rawLine) || /^\d{1,3}$/.test(rawLine)) continue;
 
     if (/^(?:SR\s+)?(?:MPC|BIPC|MATHS|MATHEMATICS|PHYSICS|CHEMISTRY|BIOLOGY|BOTANY|ZOOLOGY)\b/i.test(rawLine) && rawLine.length < 50) {
       inAnswerKey = false;
+      if (!/MPC\s+MAINS/i.test(rawLine)) currentSubject = rawLine;
       if (currentQ) { finalizeQuestion(currentQ, questions); currentQ = null; }
       continue;
     }
@@ -2135,7 +2361,7 @@ function parseQuestionsFromTextAndImages(text, extractedImages = [], questionCro
     if (qMatch && !/^[A-Da-d][\.\)]/.test(rawLine)) {
       if (currentQ) { finalizeQuestion(currentQ, questions); currentQ = null; }
       const parsedNum = parseInt(qMatch[1]);
-      let qText = qMatch[2] ? qMatch[2].trim() : '';
+      let qText = qMatch[2] ? qMatch[2].replace(/^\.+/, '').trim() : '';
       currentQ = {
         num: (!isNaN(parsedNum) && parsedNum > 0) ? parsedNum : qCounter++,
         q: qText,
@@ -2144,6 +2370,7 @@ function parseQuestionsFromTextAndImages(text, extractedImages = [], questionCro
         ans: 0,
         marks: 1.0,
         explanation: '',
+        topic: currentSubject,
         passage: currentPassage
       };
       if (!isNaN(parsedNum) && parsedNum >= qCounter) qCounter = parsedNum + 1;
@@ -2196,11 +2423,15 @@ function parseQuestionsFromTextAndImages(text, extractedImages = [], questionCro
       q.image = questionCroppedImages[q.num];
       // Clean up garbled Equation-Editor / Symbol-font glyphs when the cropped question image is attached
       if (/[\uE000-\uF8FF\uFFFD]/.test(q.q)) {
-        q.q = `Question ${q.num}: Refer to the question & equations shown in the image below.`;
+        q.q = `Question ${q.num}${q.topic && q.topic !== 'General' ? ' (' + q.topic + ')' : ''}:`;
       }
       if (q.opts && q.opts.some(o => /[\uE000-\uF8FF\uFFFD]/.test(o))) {
         q.opts = ['Option 1', 'Option 2', 'Option 3', 'Option 4'];
       }
+    }
+    if (optionCroppedImages && optionCroppedImages[q.num] && optionCroppedImages[q.num].length === 4) {
+      q.optionImages = optionCroppedImages[q.num];
+      q.opts = ['Option 1', 'Option 2', 'Option 3', 'Option 4'];
     }
   });
 
@@ -2223,7 +2454,52 @@ function parseQuestionsFromTextAndImages(text, extractedImages = [], questionCro
     });
   }
 
+  questions.forEach(q => buildStructuredQuestion(q));
   return questions;
+}
+
+function buildStructuredQuestion(q) {
+  if (!q) return q;
+  const blocks = [];
+  const qText = (q.q || '').trim();
+  if (qText) {
+    // Detect inline LaTeX ($...$ or $$...$$ or \ce{...}) vs plain text
+    if (/\$\$[\s\S]+?\$\$|\$[^$]+?\$|\\ce\{/.test(qText)) {
+      blocks.push({ type: /\\ce\{/.test(qText) ? 'CHEMISTRY' : 'MATH', value: qText });
+    } else {
+      blocks.push({ type: 'TEXT', value: qText });
+    }
+  }
+  if (q.image) {
+    blocks.push({ type: 'IMAGE', value: q.image });
+  }
+  if (q.svg) {
+    blocks.push({ type: 'SVG', value: q.svg });
+  }
+  q.content_blocks = blocks;
+
+  const opts = q.opts || [];
+  const optImgs = q.optionImages || [];
+  q.options_structured = [0, 1, 2, 3].map(idx => {
+    const optBlocks = [];
+    const txt = (opts[idx] || '').trim();
+    const img = optImgs[idx] || '';
+    if (img) {
+      optBlocks.push({ type: 'IMAGE', value: img });
+    }
+    if (txt && (!img || !/^Option\s+[1-4A-D]$/i.test(txt))) {
+      if (/\$\$[\s\S]+?\$\$|\$[^$]+?\$|\\ce\{/.test(txt)) {
+        optBlocks.push({ type: /\\ce\{/.test(txt) ? 'CHEMISTRY' : 'MATH', value: txt });
+      } else {
+        optBlocks.push({ type: 'TEXT', value: txt });
+      }
+    }
+    if (optBlocks.length === 0) {
+      optBlocks.push({ type: 'TEXT', value: `Option ${idx + 1}` });
+    }
+    return optBlocks;
+  });
+  return q;
 }
 
 function finalizeQuestion(qObj, questionsList) {
@@ -2724,48 +3000,77 @@ function toggleExamVisibilityFromModal(){
   toggleExamVisibility(activeQmExamId);
   openQuestionManagerModal(activeQmExamId);
 }
+function toggleQmFlag(examId, qIdx){
+  const ex = exams.find(x => parseInt(x.id) === parseInt(examId));
+  if(!ex || !ex.questions || !ex.questions[qIdx]) return;
+  const q = ex.questions[qIdx];
+  q.review_status = (q.review_status === 'needs_review') ? 'verified' : 'needs_review';
+  saveAllState();
+  if(typeof dbSaveExam === 'function') dbSaveExam(ex);
+  renderQmQuestionsList(ex);
+}
+
 function renderQmQuestionsList(ex){
   const list = document.getElementById('qmQuestionsList');
   if(!ex.questions || ex.questions.length === 0){
     list.innerHTML = '<div style="text-align:center;padding:32px;color:#64748b">No questions added yet. Use the form above to add questions or import a CSV file.</div>';
     return;
   }
-  let html = '';
+  const flaggedCount = ex.questions.filter(q => q.review_status === 'needs_review').length;
+  const incompleteCount = ex.questions.filter(q => (!q.q && !q.image) || ((q.opts || []).length < 2 && q.type !== 'blank')).length;
+  let html = `
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:10px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:10px;font-size:12px">
+      <span><b>Total:</b> ${ex.questions.length} Questions</span>
+      <span style="color:${flaggedCount > 0 ? '#d97706' : '#15803d'};font-weight:700">${flaggedCount > 0 ? '⚠️ ' + flaggedCount + ' Flagged for Review' : '✓ All Verified'}</span>
+      ${incompleteCount > 0 ? `<span style="color:#dc2626;font-weight:800">❌ ${incompleteCount} Incomplete</span>` : ''}
+    </div>
+  `;
   const letters = ['A','B','C','D'];
   ex.questions.forEach((q, idx) => {
     const opts = q.opts || ['', '', '', ''];
     const correctIdx = parseInt(q.ans || 0);
-    const isBlank = (q.type === 'blank');
+    const isFlagged = (q.review_status === 'needs_review');
+    const qRendered = (window.SWRenderer && typeof window.SWRenderer.renderQuestion === 'function')
+      ? window.SWRenderer.renderQuestion(q)
+      : escapeHtml(q.q);
     html += `
-      <div class="q-card-item">
+      <div class="q-card-item" style="${isFlagged ? 'border-left:4px solid #f59e0b;background:#fffbeb' : ''}">
         <div style="display:flex;justify-content:space-between;align-items:flex-start">
           <div style="flex:1;padding-right:12px">
-            <span style="font-weight:800;color:#1565D8">Q${idx + 1}.</span>
-            <span style="font-weight:600;color:#0f172a;margin-left:4px">${escapeHtml(q.q)}</span>
-            ${q.passage ? `<div style="background:#f1f5f9;border-left:3px solid #0284c7;padding:6px 10px;border-radius:4px;margin:6px 0;font-size:12px;color:#334155;white-space:pre-wrap"><b>📖 Reference Passage:</b> ${escapeHtml(q.passage)}</div>` : ''}
-            ${q.image ? `<div style="margin:8px 0;background:#f8fafc;padding:6px;border-radius:6px;border:1px solid #e2e8f0;display:inline-block">
-              <div style="font-size:11px;font-weight:700;color:#0369a1;margin-bottom:2px">📷 Attached Diagram:</div>
-              <img src="${escapeHtml((q.image.startsWith('http') || q.image.startsWith('/') || q.image.startsWith('data:')) ? q.image : 'uploads/' + q.image)}" style="max-height:130px;max-width:100%;border-radius:4px;cursor:pointer" onclick="window.open(this.src, '_blank')" title="Click to view full image in a new tab">
-            </div>` : ''}
+            <div style="margin-bottom:4px">
+              <span style="font-weight:800;color:#1565D8">Q${q.num || (idx + 1)}.</span>
+              ${q.topic ? `<span style="background:#f1f5f9;color:#475569;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:700;margin-left:4px">${escapeHtml(q.topic)}</span>` : ''}
+              ${isFlagged ? '<span style="background:#fef3c7;color:#b45309;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:700;margin-left:4px">⚠️ Needs Review</span>' : ''}
+            </div>
+            <div style="color:#0f172a">${qRendered}</div>
           </div>
           <div style="display:flex;gap:6px;flex-shrink:0">
             <span style="background:#e0f2fe;color:#0369a1;padding:2px 8px;border-radius:4px;font-size:12px;font-weight:700">+${q.marks || 1} M</span>
+            <button class="btn" style="padding:2px 8px;font-size:12px;background:${isFlagged ? '#fef3c7' : '#f8fafc'};border:1px solid #cbd5e1" onclick="toggleQmFlag(${ex.id}, ${idx})">${isFlagged ? '✓ Mark Verified' : '⚑ Flag'}</button>
             <button class="btn" style="padding:2px 8px;font-size:12px;background:#f8fafc;border:1px solid #cbd5e1" onclick="openEditQModal(${ex.id}, ${idx})">Edit</button>
             <button class="btn btn-red" style="padding:2px 8px;font-size:12px" onclick="deleteQmQuestion(${ex.id}, ${idx})">Delete</button>
           </div>
         </div>
         <div class="q-opt-grid">
-          ${opts.map((opt, oIdx) => `
-            <div class="q-opt ${oIdx === correctIdx ? 'correct' : ''}">
-              <b>${letters[oIdx]}.</b> ${escapeHtml(opt)} ${oIdx === correctIdx ? '✓ (Correct)' : ''}
-            </div>
-          `).join('')}
+          ${opts.map((opt, oIdx) => {
+            const optHtml = (window.SWRenderer && typeof window.SWRenderer.renderOption === 'function')
+              ? window.SWRenderer.renderOption(q, oIdx, opt)
+              : escapeHtml(opt);
+            return `
+              <div class="q-opt ${oIdx === correctIdx ? 'correct' : ''}" style="display:flex;align-items:flex-start;gap:6px">
+                <b>${letters[oIdx]}.</b> <span style="flex:1">${optHtml}</span> ${oIdx === correctIdx ? '<span style="color:#15803d;font-weight:800">✓</span>' : ''}
+              </div>
+            `;
+          }).join('')}
         </div>
         ${q.explanation ? `<div style="font-size:12px;color:#64748b;margin-top:4px">💡 <b>Explanation:</b> ${escapeHtml(q.explanation)}</div>` : ''}
       </div>
     `;
   });
   list.innerHTML = html;
+  if(window.SWRenderer && typeof window.SWRenderer.renderMath === 'function'){
+    window.SWRenderer.renderMath(list);
+  }
 }
 function handleAddSingleQuestionFromModal(e){
   e.preventDefault();
@@ -2835,6 +3140,48 @@ function handleEqImageUpload(input) {
   }
 }
 
+function handleEqOptImageUpload(input, targetInputId) {
+  if (input.files && input.files[0]) {
+    const reader = new FileReader();
+    reader.onload = function(e) {
+      const inp = document.getElementById(targetInputId);
+      if (inp) inp.value = e.target.result;
+      updateEqLivePreview();
+    };
+    reader.readAsDataURL(input.files[0]);
+  }
+}
+
+function updateEqLivePreview() {
+  const box = document.getElementById('eqLiveStudentPreview');
+  if (!box || !window.SWRenderer) return;
+  const tempQ = buildStructuredQuestion({
+    q: document.getElementById('eqText').value.trim(),
+    passage: document.getElementById('eqPassage').value.trim(),
+    image: document.getElementById('eqImage').value.trim(),
+    opts: [
+      document.getElementById('eqOptA').value.trim(),
+      document.getElementById('eqOptB').value.trim(),
+      document.getElementById('eqOptC').value.trim(),
+      document.getElementById('eqOptD').value.trim()
+    ],
+    optionImages: [
+      document.getElementById('eqOptImgA').value.trim(),
+      document.getElementById('eqOptImgB').value.trim(),
+      document.getElementById('eqOptImgC').value.trim(),
+      document.getElementById('eqOptImgD').value.trim()
+    ]
+  });
+  let html = window.SWRenderer.renderQuestion(tempQ);
+  html += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px">';
+  ['A', 'B', 'C', 'D'].forEach((ltr, idx) => {
+    html += `<div style="border:1px solid #cbd5e1;border-radius:6px;padding:6px 8px;display:flex;align-items:flex-start;gap:6px;background:#f8fafc"><b>${ltr}.</b><div style="flex:1">${window.SWRenderer.renderOption(tempQ, idx, tempQ.opts[idx])}</div></div>`;
+  });
+  html += '</div>';
+  box.innerHTML = html;
+  window.SWRenderer.renderMath(box);
+}
+
 function openEditQModal(examId, qIdx){
   const ex = exams.find(e => e.id === examId);
   if(!ex || !ex.questions || !ex.questions[qIdx]) return;
@@ -2847,12 +3194,19 @@ function openEditQModal(examId, qIdx){
   document.getElementById('eqOptB').value = (q.opts && q.opts[1]) || '';
   document.getElementById('eqOptC').value = (q.opts && q.opts[2]) || '';
   document.getElementById('eqOptD').value = (q.opts && q.opts[3]) || '';
+  const optImgs = q.optionImages || [];
+  document.getElementById('eqOptImgA').value = optImgs[0] || '';
+  document.getElementById('eqOptImgB').value = optImgs[1] || '';
+  document.getElementById('eqOptImgC').value = optImgs[2] || '';
+  document.getElementById('eqOptImgD').value = optImgs[3] || '';
   document.getElementById('eqAns').value = q.ans !== undefined ? q.ans : 0;
   document.getElementById('eqMarks').value = q.marks || 1.0;
+  document.getElementById('eqReviewStatus').value = q.review_status || 'verified';
   document.getElementById('eqExp').value = q.explanation || '';
   const imgVal = q.image || '';
   document.getElementById('eqImage').value = imgVal;
   updateEqImagePreview(imgVal);
+  updateEqLivePreview();
   document.getElementById('editQModal').style.display = 'flex';
 }
 function closeEditQModal(){
@@ -2865,7 +3219,14 @@ function handleSaveEditQuestion(e){
   const ex = exams.find(x => x.id === examId);
   if(!ex || !ex.questions || !ex.questions[qIdx]) return;
 
-  ex.questions[qIdx] = {
+  const optImgs = [
+    document.getElementById('eqOptImgA').value.trim(),
+    document.getElementById('eqOptImgB').value.trim(),
+    document.getElementById('eqOptImgC').value.trim(),
+    document.getElementById('eqOptImgD').value.trim()
+  ];
+
+  ex.questions[qIdx] = buildStructuredQuestion({
     ...ex.questions[qIdx],
     q: document.getElementById('eqText').value.trim(),
     passage: document.getElementById('eqPassage').value.trim(),
@@ -2875,11 +3236,13 @@ function handleSaveEditQuestion(e){
       document.getElementById('eqOptC').value.trim(),
       document.getElementById('eqOptD').value.trim()
     ].filter(Boolean),
+    optionImages: optImgs.some(Boolean) ? optImgs : undefined,
     ans: parseInt(document.getElementById('eqAns').value) || 0,
     marks: parseFloat(document.getElementById('eqMarks').value) || 1.0,
+    review_status: document.getElementById('eqReviewStatus').value || 'verified',
     explanation: document.getElementById('eqExp').value.trim(),
     image: document.getElementById('eqImage').value.trim()
-  };
+  });
   saveAllState();
   if(typeof dbSaveExam === 'function') dbSaveExam(ex);
   renderAll();

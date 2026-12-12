@@ -223,15 +223,21 @@ if ($action === 'start_attempt') {
                 'totalQuestions' => count($exam['questions'] ?? []),
                 'maxMarks' => $exam['maxMarks'] ?? count($exam['questions'] ?? []),
                 'certificateThreshold' => $exam['certificateThreshold'] ?? 85,
-                'paperFile' => $exam['file'] ?? null,
                 'questions' => array_map(function($q, $idx) {
+                    $isBlank = ($q['type'] ?? '') === 'blank' || ($q['topic'] ?? '') === 'Fill in the Blanks' || strpos($q['q'] ?? '', '__________') !== false;
                     return [
                         'num' => $idx + 1,
-                        'q' => $q['q'],
-                        'opts' => $q['opts'],
+                        'q' => $q['q'] ?? '',
+                        'opts' => $isBlank ? [] : ($q['opts'] ?? []),
                         'marks' => floatval($q['marks'] ?? 1.0),
-                        'topic' => $q['topic'] ?? ''
-                        // NOTE: Correct answer strictly omitted!
+                        'topic' => $q['topic'] ?? '',
+                        'passage' => $q['passage'] ?? null,
+                        'image' => $q['image'] ?? null,
+                        'optionImages' => $q['optionImages'] ?? null,
+                        'content_blocks' => $q['content_blocks'] ?? null,
+                        'options_structured' => $q['options_structured'] ?? null,
+                        'type' => $isBlank ? 'blank' : 'mcq'
+                        // NOTE: Correct answer and original paperFile strictly omitted!
                     ];
                 }, $exam['questions'] ?? [], array_keys($exam['questions'] ?? []))
             ],

@@ -43,6 +43,12 @@ CREATE TABLE IF NOT EXISTS `questions` (
   `marks` DECIMAL(5,2) NOT NULL DEFAULT 1.00,
   `explanation` TEXT DEFAULT NULL,
   `topic` VARCHAR(100) DEFAULT NULL,
+  `subject` VARCHAR(100) DEFAULT NULL,
+  `passage` TEXT DEFAULT NULL,
+  `image_url` MEDIUMTEXT DEFAULT NULL,
+  `content_blocks` LONGTEXT DEFAULT NULL COMMENT 'JSON array of TEXT/MATH/CHEMISTRY/IMAGE/SVG/TABLE blocks',
+  `options_structured` LONGTEXT DEFAULT NULL COMMENT 'JSON array of structured option block arrays',
+  `review_status` ENUM('verified', 'needs_review', 'flagged') NOT NULL DEFAULT 'verified',
   `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   INDEX `idx_question_exam` (`exam_id`, `question_number`),
   CONSTRAINT `fk_questions_exam` FOREIGN KEY (`exam_id`) REFERENCES `exams` (`id`) ON DELETE CASCADE

@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Server World - Online Examination Portal</title>
 <link rel="icon" type="image/jpeg" href="logo.jpg">
+<link rel="stylesheet" href="assets/katex/katex.min.css">
 <style>
 :root{
   --primary:#0077e6;
@@ -3588,6 +3589,11 @@ body{background:var(--bg);color:var(--dark);min-height:100vh;display:flex;flex-d
   </div>
 </div>
 
+<!-- OFFLINE KATEX MATH/CHEMISTRY + HYBRID RENDERER -->
+<script src="assets/katex/katex.min.js"></script>
+<script src="assets/katex/contrib/mhchem.min.js"></script>
+<script src="assets/katex/contrib/auto-render.min.js"></script>
+<script src="assets/sw_question_renderer.js"></script>
 <script>
 function escapeHtml(str){
   if(str===null || str===undefined) return '';
@@ -6045,43 +6051,11 @@ function parseEmbeddedQuestionOptions(text, currentOpts){
 
 function formatQuestionStatement(q){
   let spl = parseEmbeddedQuestionOptions(q.q || q.question, q.opts || q.options);
-  let text = spl ? spl.q : (q.q || q.question || '');
-
-  let html = '';
-  let passage = q.passage || q.paragraph || '';
-  if(passage && passage.trim()){
-    html += `
-      <div class="sw-passage-box" style="background:#f8fafc;border-left:4px solid #0284c7;border-radius:6px;padding:12px 16px;margin-bottom:14px;box-shadow:none;">
-        <div style="font-weight:700;color:#0369a1;font-size:13px;margin-bottom:6px;display:flex;align-items:center;gap:6px">
-          <span>📖 Reference Passage / Comprehension Paragraph</span>
-        </div>
-        <div style="font-size:13px;line-height:1.6;color:#1e293b;white-space:pre-wrap;">${escapeHtml(passage)}</div>
-      </div>
-    `;
+  let qObj = spl ? Object.assign({}, q, { q: spl.q, opts: spl.opts }) : q;
+  if(window.SWRenderer && typeof window.SWRenderer.renderQuestion === 'function'){
+    return window.SWRenderer.renderQuestion(qObj);
   }
-
-  // Support inline HTML images if present in question text
-  if(/<img\s+[^>]*>/i.test(text)){
-    html += text;
-  } else {
-    html += escapeHtml(text).replace(/\n/g, '<br>');
-  }
-
-  // Support image property (q.image / q.img / q.image_url)
-  let img = q.image || q.img || q.image_url;
-  if(img){
-    let src = img;
-    if(!src.startsWith('http') && !src.startsWith('data:') && !src.startsWith('/')){
-      src = (src.startsWith('uploads/') ? '' : 'uploads/') + src;
-    }
-    html += `
-      <div class="mtz-q-image-wrap">
-        <img src="${escapeHtml(src)}" alt="Question Diagram / Image" class="mtz-q-img" onclick="openInExamImageZoom(this.src)" onerror="this.closest('.mtz-q-image-wrap').style.display='none'" title="Click to enlarge diagram">
-        <div style="font-size:13px;color:#64748b;margin-top:6px">🔍 Click diagram to enlarge (In-Exam Zoom)</div>
-      </div>
-    `;
-  }
-  return html;
+  return escapeHtml(qObj.q || '').replace(/\n/g, '<br>');
 }
 
 function renderServerWorldQ(){
@@ -6137,23 +6111,29 @@ function renderServerWorldQ(){
       </div>
     `;
   } else {
-    // STANDARD MULTIPLE CHOICE / TRUE-FALSE
+    // STANDARD MULTIPLE CHOICE / TRUE-FALSE / GRAPHICAL OPTIONS
     opts.forEach((o, i) => {
       let isChecked = (ServerWorldAnswers[ServerWorldCurrentQ] === i);
       let chk = isChecked ? 'checked' : '';
       let selCls = isChecked ? ' selected' : '';
       let letBadge = letters[i] || (i + 1);
+      let optContentHtml = (window.SWRenderer && typeof window.SWRenderer.renderOption === 'function')
+        ? window.SWRenderer.renderOption(q, i, o)
+        : escapeHtml(o);
       html += `
-        <label class="mtz-opt-card${selCls}" onclick="ServerWorldSel(${i})">
+        <label class="mtz-opt-card${selCls}" onclick="ServerWorldSel(${i})" style="align-items:flex-start">
           <span class="mtz-opt-badge">${letBadge}</span>
           <input type="radio" class="mtz-opt-radio" name="swq_${ServerWorldCurrentQ}" value="${i}" ${chk} onchange="ServerWorldSel(${i})">
-          <span class="mtz-opt-text">${escapeHtml(o)}</span>
+          <span class="mtz-opt-text" style="flex:1;min-width:0;overflow-wrap:break-word">${optContentHtml}</span>
         </label>
       `;
     });
   }
 
   $('ServerWorldQOptions').innerHTML = html;
+  if(window.SWRenderer && typeof window.SWRenderer.renderMath === 'function'){
+    window.SWRenderer.renderMath($('ServerWorldQArea'));
+  }
 
   // Auto-focus the keyboard input for Fill-in-the-Blank and attach Enter key handler
   if(isBlankQ){

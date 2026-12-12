@@ -2,6 +2,7 @@
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Server World - Online Examination</title>
 <link rel="icon" type="image/jpeg" href="logo.jpg">
+<link rel="stylesheet" href="assets/katex/katex.min.css">
 <style>
 :root{--blue:#1565D8;--orange:#E11D48;--dark:#0A2F6B;--light:#E8F0FE;--green:#059669}
 *{box-sizing:border-box;font-family:Inter,system-ui,sans-serif}
@@ -532,6 +533,10 @@ To answer a question, do the following:<br>
   </div>
 </div>
 
+<script src="assets/katex/katex.min.js"></script>
+<script src="assets/katex/contrib/mhchem.min.js"></script>
+<script src="assets/katex/contrib/auto-render.min.js"></script>
+<script src="assets/sw_question_renderer.js"></script>
 <script>
 let activeProfile = JSON.parse(localStorage.getItem('sw_active_profile')||'{"name":"Candidate","roll":"--","phone":""}');
 let exams = JSON.parse(localStorage.getItem('sw_exams')||'[]');
@@ -781,41 +786,10 @@ function makeServerWorldWM(){
 }
 
 function formatQuestionStatement(q){
-  let html = '';
-  let passage = q.passage || q.paragraph || '';
-  if(passage && passage.trim()){
-    let escPassage = passage.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-    html += `
-      <div class="sw-passage-box" style="background:#f8fafc;border-left:4px solid #0284c7;border-radius:6px;padding:12px 16px;margin-bottom:14px;box-shadow:none;">
-        <div style="font-weight:700;color:#0369a1;font-size:13px;margin-bottom:6px;display:flex;align-items:center;gap:6px">
-          <span>📖 Reference Passage / Comprehension Paragraph</span>
-        </div>
-        <div style="font-size:13px;line-height:1.6;color:#1e293b;white-space:pre-wrap;">${escPassage}</div>
-      </div>
-    `;
+  if(window.SWRenderer && typeof window.SWRenderer.renderQuestion === 'function'){
+    return window.SWRenderer.renderQuestion(q);
   }
-
-  let text = q.q || q.question || '';
-  if(/<img\s+[^>]*>/i.test(text)){
-    html += text;
-  } else {
-    html += text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\n/g, '<br>');
-  }
-
-  let img = q.image || q.img || q.image_url;
-  if(img){
-    let src = img;
-    if(!src.startsWith('http') && !src.startsWith('data:') && !src.startsWith('/')){
-      src = (src.startsWith('uploads/') ? '' : 'uploads/') + src;
-    }
-    html += `
-      <div class="mtz-q-image-wrap">
-        <img src="${src}" alt="Question Diagram / Image" class="mtz-q-img" onclick="openInExamImageZoom(this.src)" onerror="this.closest('.mtz-q-image-wrap').style.display='none'" title="Click to enlarge diagram">
-        <div style="font-size:12.5px;color:#64748b;margin-top:6px">🔍 Click diagram to enlarge (In-Exam Zoom)</div>
-      </div>
-    `;
-  }
-  return html;
+  return (q.q || q.question || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\n/g, '<br>');
 }
 
 function renderServerWorldQ(){
@@ -867,17 +841,23 @@ function renderServerWorldQ(){
       let chk = isChecked ? 'checked' : '';
       let selCls = isChecked ? ' selected' : '';
       let letBadge = letters[i] || (i + 1);
+      let optHtml = (window.SWRenderer && typeof window.SWRenderer.renderOption === 'function')
+        ? window.SWRenderer.renderOption(q, i, o)
+        : o;
       html+=`
-        <label class="mtz-opt-card${selCls}" onclick="ServerWorldSel(${i})">
+        <label class="mtz-opt-card${selCls}" onclick="ServerWorldSel(${i})" style="align-items:flex-start">
           <span class="mtz-opt-badge">${letBadge}</span>
           <input type="radio" class="mtz-opt-radio" name="ServerWorldq${ServerWorldCurrentQ}" value="${i}" ${chk} onchange="ServerWorldSel(${i})">
-          <span class="mtz-opt-text">${o}</span>
+          <span class="mtz-opt-text" style="flex:1;min-width:0;overflow-wrap:break-word">${optHtml}</span>
         </label>
       `;
     });
   }
 
   $('ServerWorldQOptions').innerHTML=html;
+  if(window.SWRenderer && typeof window.SWRenderer.renderMath === 'function'){
+    window.SWRenderer.renderMath($('ServerWorldQArea'));
+  }
 
   if(isBlankQ){
     setTimeout(() => {
