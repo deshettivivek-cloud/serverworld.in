@@ -1,0 +1,13 @@
+# Prevent direct public download of uploaded source question papers / answer keys
+<FilesMatch "\.(?i:pdf|csv|txt|xlsx|xls|json|sql)$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+# Disable directory listing
+Options -Indexes

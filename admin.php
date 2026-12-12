@@ -259,6 +259,41 @@ if($isAuth && isset($_GET['action']) && $_GET['action'] === 'export_candidates_c
     exit;
 }
 
+function swFindUnverifiedQuestions($questions){
+  $unverified = [];
+  if(!is_array($questions)) return $unverified;
+  foreach($questions as $qi => $qq){
+    $qStem = trim($qq['q'] ?? '');
+    $qOpts = $qq['opts'] ?? [];
+    $hasOptImgs = !empty($qq['optionImages']) && count(array_filter($qq['optionImages'])) === 4;
+    $isBlank = (($qq['type'] ?? '') === 'blank');
+    if($qStem === '' || (!$isBlank && !$hasOptImgs && count($qOpts) < 4) || (($qq['review_status'] ?? '') === 'needs_review')){
+      $unverified[] = 'Q'.($qq['num'] ?? ($qi + 1));
+    }
+  }
+  return $unverified;
+}
+
+function swEnforceExamPublishStatus($examId){
+  $exam = ExamDB::getExamById($examId);
+  if(!$exam) return null;
+  $qs = $exam['questions'] ?? [];
+  if(count($qs) === 0){
+    if(($exam['paperType'] ?? '') === 'interactive'){
+      $exam['status'] = 'DRAFT';
+      ExamDB::saveExam($exam);
+    }
+    return $exam;
+  }
+  $bad = swFindUnverifiedQuestions($qs);
+  $targetStatus = count($bad) > 0 ? 'DRAFT' : 'LIVE';
+  if(($exam['status'] ?? '') !== $targetStatus){
+    $exam['status'] = $targetStatus;
+    ExamDB::saveExam($exam);
+  }
+  return $exam;
+}
+
 if($isAuth && $_SERVER['REQUEST_METHOD']==='POST'){
   $action = $_POST['action'] ?? '';
 
@@ -351,6 +386,10 @@ if($isAuth && $_SERVER['REQUEST_METHOD']==='POST'){
           }
         }
 
+        // Server-side publication validation: block LIVE status if any question is incomplete or flagged needs_review
+        $unverifiedQuestions = swFindUnverifiedQuestions($questions);
+        $examStatus = count($unverifiedQuestions) > 0 ? 'DRAFT' : 'LIVE';
+
         $newExamId = time();
         $testType = ($_POST['test_type'] ?? 'live') === 'mock' ? 'mock' : 'live';
         $examRecord = [
@@ -366,7 +405,7 @@ if($isAuth && $_SERVER['REQUEST_METHOD']==='POST'){
           'result_visibility' => $resultVisibility,
           'questions' => $questions,
           'qCount' => count($questions),
-          'status' => 'LIVE',
+          'status' => $examStatus,
           'created' => date('Y-m-d H:i:s')
         ];
 
@@ -420,6 +459,8 @@ if($isAuth && $_SERVER['REQUEST_METHOD']==='POST'){
           $isInteractive = count($questions) > 0;
 
           $testType = ($_POST['paperTestType'] ?? 'live') === 'mock' ? 'mock' : 'live';
+          $paperUnverified = swFindUnverifiedQuestions($questions);
+          $paperStatus = ($isInteractive && count($paperUnverified) > 0) ? 'DRAFT' : 'LIVE';
           $newExam = [
             'id' => time(),
             'title' => $title,
@@ -434,7 +475,7 @@ if($isAuth && $_SERVER['REQUEST_METHOD']==='POST'){
             'paperType' => $isInteractive ? 'interactive' : 'document',
             'questions' => $questions,
             'qCount' => count($questions),
-            'status' => 'LIVE',
+            'status' => $paperStatus,
             'created' => date('Y-m-d H:i:s')
           ];
 
@@ -496,6 +537,7 @@ if($isAuth && $_SERVER['REQUEST_METHOD']==='POST'){
         $currExam['paperType'] = 'interactive';
         ExamDB::saveExam($currExam);
       }
+      swEnforceExamPublishStatus($examId);
       unset($_SESSION['csv_preview_questions']);
       unset($_SESSION['csv_preview_exam_id']);
       $exams = ExamDB::getAllExams();
@@ -557,6 +599,7 @@ if($isAuth && $_SERVER['REQUEST_METHOD']==='POST'){
         $qObj['image'] = $imgUrl;
       }
       ExamDB::appendQuestions($examId, [$qObj]);
+      swEnforceExamPublishStatus($examId);
       $exams = ExamDB::getAllExams();
       $flash = ['type'=>'success', 'msg'=>'Question added successfully!'];
     }
@@ -608,6 +651,7 @@ if($isAuth && $_SERVER['REQUEST_METHOD']==='POST'){
         $qData['image'] = $imgUrl;
       }
       ExamDB::updateSingleQuestion($examId, $qIndex, $qData);
+      swEnforceExamPublishStatus($examId);
       $exams = ExamDB::getAllExams();
       $flash = ['type'=>'success', 'msg'=>'Question updated successfully.'];
     } else {
@@ -621,6 +665,7 @@ if($isAuth && $_SERVER['REQUEST_METHOD']==='POST'){
     $qIndex = intval($_POST['q_index'] ?? -1);
     if($examId > 0 && $qIndex >= 0){
       ExamDB::deleteSingleQuestion($examId, $qIndex);
+      swEnforceExamPublishStatus($examId);
       $exams = ExamDB::getAllExams();
       $flash = ['type'=>'info', 'msg'=>'Question deleted.'];
     }
@@ -680,6 +725,7 @@ if($isAuth && $_SERVER['REQUEST_METHOD']==='POST'){
     if($exam){
       $newType = ($exam['testType'] ?? 'live') === 'live' ? 'mock' : 'live';
       ExamDB::updateTestType($examId, $newType);
+      swEnforceExamPublishStatus($examId);
       $exams = ExamDB::getAllExams();
       $label = $newType === 'live' ? 'Live Test (Code Required)' : 'Mock Test (Open Access)';
       $flash = ['type'=>'success', 'msg'=>"Updated '{$exam['title']}' classification to: {$label}."];
@@ -695,6 +741,7 @@ if($isAuth && $_SERVER['REQUEST_METHOD']==='POST'){
       $newVis = ($currVis === 'hidden') ? 'immediate' : 'hidden';
       $exam['result_visibility'] = $newVis;
       ExamDB::saveExam($exam);
+      swEnforceExamPublishStatus($examId);
       $exams = ExamDB::getAllExams();
       $label = ($newVis === 'immediate') ? '📢 Published (Students can now view scorecards and solutions)' : '🔒 Hidden (Publish Later / Admin Review)';
       $flash = ['type'=>'success', 'msg'=>"Result visibility for '{$exam['title']}': {$label}."];
