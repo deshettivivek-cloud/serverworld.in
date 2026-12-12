@@ -1631,7 +1631,7 @@ function renderExamsTable(){
   tb.innerHTML = html;
 }
 
-function handleCreateExam(e){
+async function handleCreateExam(e){
   e.preventDefault();
   const title = document.getElementById('ceTitle').value.trim();
   const testType = document.getElementById('ceTestType').value;
@@ -1683,7 +1683,12 @@ function handleCreateExam(e){
 
   exams.push(newExam);
   saveAllState();
-  if(typeof dbSaveExam === 'function') dbSaveExam(newExam);
+  if(typeof dbSaveExam === 'function'){
+    const saveRes = await dbSaveExam(newExam);
+    if(saveRes && saveRes.error){
+      alert('Warning: Exam saved locally, but cloud sync to Supabase failed: ' + (saveRes.error.message || JSON.stringify(saveRes.error)));
+    }
+  }
   renderAll();
 
   window.tempCeQuestions = null;
@@ -2004,7 +2009,7 @@ async function parsePdfDocument(arrayBuffer) {
       const hasNumericOpts = /(?:^|\s)1\)\s*\S+.*(?:^|\s)2\)/m.test(fullText);
 
       if (hasDotQuestions && (hasGarbledMath || hasNumericOpts)) {
-        const scale = 1.5;
+        const scale = 1.25;
         const renderedCache = {};
         const getRenderedPage = async (pInfo) => {
           if (renderedCache[pInfo.pageNum]) return renderedCache[pInfo.pageNum];
@@ -2111,7 +2116,7 @@ async function parsePdfDocument(arrayBuffer) {
             }
 
             if (qCanvas && qCanvas.height >= 40) {
-              const imgUrl = qCanvas.toDataURL('image/jpeg', 0.88);
+              const imgUrl = qCanvas.toDataURL('image/jpeg', 0.72);
               questionCroppedImages[cur.qNum] = imgUrl;
               extractedImages.push(imgUrl);
             }

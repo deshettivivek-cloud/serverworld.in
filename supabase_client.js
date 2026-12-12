@@ -102,7 +102,7 @@ async function dbGetExams() {
           paperType: e.paper_type || e.paperType || 'interactive',
           questions: e.questions || []
         }));
-        localStorage.setItem('sw_exams', JSON.stringify(mapped));
+        try { localStorage.setItem('sw_exams', JSON.stringify(mapped)); } catch (lsErr) { console.warn('sw_exams localStorage quota exceeded'); }
         return mapped;
       }
     }
@@ -130,11 +130,18 @@ async function dbSaveExam(exam) {
         status: exam.status || 'LIVE',
         questions: exam.questions || []
       };
-      await supabaseClient.from('exams').upsert(dbRow);
+      const { error } = await supabaseClient.from('exams').upsert(dbRow);
+      if (error) {
+        console.error('Supabase dbSaveExam error:', error);
+        return { error };
+      }
+      return { success: true };
     }
   } catch (e) {
     console.warn('Error saving exam to cloud:', e);
+    return { error: e };
   }
+  return { success: true };
 }
 
 async function dbDeleteExam(id) {
