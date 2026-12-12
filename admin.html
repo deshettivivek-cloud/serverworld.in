@@ -1244,6 +1244,54 @@ function checkAuth(){
   }
 }
 
+async function syncToXamppAdmin(action, payload){
+  try {
+    const body = Object.assign({ action }, payload || {});
+    if(!body.adminPass){
+      body.adminPass = sessionStorage.getItem('sw_xampp_admin_pass') || '';
+    }
+    const resp = await fetch('admin.php?api=1', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    if(!resp.ok) return null;
+    const data = await resp.json();
+    if(data && typeof data.success === 'boolean') return data;
+  } catch(e){}
+  return null;
+}
+
+(function hookXamppSync(){
+  if(typeof window.dbSaveExam === 'function' && !window.__swXamppExamHooked){
+    const origSaveExam = window.dbSaveExam;
+    window.dbSaveExam = async function(examObj){
+      const xamppRes = await syncToXamppAdmin('save_exam', { exam: examObj });
+      let supaRes = null;
+      try { supaRes = await origSaveExam(examObj); } catch(e){ supaRes = { error: e }; }
+      if(xamppRes && xamppRes.success){
+        return { data: [xamppRes.exam || examObj], xamppSaved: true, supabaseError: supaRes && supaRes.error ? supaRes.error : null };
+      }
+      return supaRes;
+    };
+    window.__swXamppExamHooked = true;
+  }
+  if(typeof window.dbSaveProfile === 'function' && !window.__swXamppProfileHooked){
+    const origSaveProfile = window.dbSaveProfile;
+    window.dbSaveProfile = async function(profObj){
+      const xamppRes = await syncToXamppAdmin('save_candidate', { candidate: profObj });
+      let supaRes = null;
+      try { supaRes = await origSaveProfile(profObj); } catch(e){ supaRes = { error: e }; }
+      if(xamppRes && xamppRes.success){
+        return { data: [profObj], xamppSaved: true, supabaseError: supaRes && supaRes.error ? supaRes.error : null };
+      }
+      return supaRes;
+    };
+    window.__swXamppProfileHooked = true;
+  }
+})();
+
 async function handleAdminLogin(e){
   e.preventDefault();
   const pass = document.getElementById('adminPassInput').value.trim();
@@ -1258,6 +1306,8 @@ async function handleAdminLogin(e){
   if(pass === storedPass){
     if(err) err.style.display = 'none';
     sessionStorage.setItem('sw_admin_auth', 'true');
+    sessionStorage.setItem('sw_xampp_admin_pass', pass);
+    syncToXamppAdmin('admin_login', { adminPass: pass });
     checkAuth();
     showFlash('Welcome to Server World Administrator Console.');
     initSupabaseData();
@@ -1706,11 +1756,20 @@ async function handleCreateExam(e){
 
   exams.push(newExam);
   saveAllState();
+  let xamppSaved = false;
   if(typeof dbSaveExam === 'function'){
     const saveRes = await dbSaveExam(newExam);
-    if(saveRes && saveRes.error){
+    if(saveRes && saveRes.xamppSaved){
+      xamppSaved = true;
+      if(saveRes.supabaseError){
+        console.warn('Supabase cloud sync skipped/failed (saved on XAMPP server):', saveRes.supabaseError);
+      }
+    } else if(saveRes && saveRes.error){
       alert('Warning: Exam saved locally, but cloud sync to Supabase failed: ' + (saveRes.error.message || JSON.stringify(saveRes.error)));
     }
+  } else {
+    const xamppRes = await syncToXamppAdmin('save_exam', { exam: newExam });
+    if(xamppRes && xamppRes.success) xamppSaved = true;
   }
   renderAll();
 

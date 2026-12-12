@@ -419,6 +419,29 @@ async function login(){
     return;
   }
 
+  // 1. Try server-side PHP authentication first (works on XAMPP/LAN even with .htaccess blocking profiles.json)
+  try {
+    const apiRes = await fetch('exam_api.php?action=student_login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: u, password: p })
+    });
+    if (apiRes.ok) {
+      const apiData = await apiRes.json();
+      if (apiData && apiData.success && apiData.profile) {
+        localStorage.setItem('sw_active_profile', JSON.stringify(apiData.profile));
+        localStorage.setItem('sw_logged_in', 'student');
+        showAlert('Credentials verified. Redirecting to examination portal...', 'success');
+        setTimeout(() => location.href = 'candidate_portal.html', 500);
+        return;
+      } else if (apiData && apiData.error) {
+        showAlert(apiData.error, 'error');
+        return;
+      }
+    }
+  } catch (e) {}
+
+  // 2. Fallback for static Vercel/Supabase hosting (when exam_api.php is unavailable)
   try {
     if (typeof dbGetProfiles === 'function') {
       let cloudProfiles = await dbGetProfiles();

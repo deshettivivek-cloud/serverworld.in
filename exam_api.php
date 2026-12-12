@@ -25,6 +25,63 @@ $action = trim($_GET['action'] ?? $input['action'] ?? '');
 $clientIp = $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1';
 
 // ---------------------------------------------------------------------
+// 0a. STUDENT LOGIN (SERVER-SIDE AUTH WITHOUT EXPOSING profiles.json)
+// ---------------------------------------------------------------------
+if ($action === 'student_login') {
+    $u = trim($input['username'] ?? $input['roll'] ?? '');
+    $p = trim($input['password'] ?? '');
+    if ($u === '' || $p === '') {
+        echo json_encode(['success' => false, 'error' => 'Please enter both your Roll Number and Password.']);
+        exit;
+    }
+    $profilesFile = __DIR__ . '/profiles.json';
+    $matched = null;
+    if (file_exists($profilesFile)) {
+        $list = json_decode(@file_get_contents($profilesFile), true) ?: [];
+        foreach ($list as $pr) {
+            $prUser = trim($pr['username'] ?? '');
+            $prRoll = trim($pr['roll'] ?? '');
+            if ((strcasecmp($prUser, $u) === 0 || strcasecmp($prRoll, $u) === 0)) {
+                $storedPass = (string)($pr['password'] ?? '');
+                if ($storedPass !== '' && (hash_equals($storedPass, $p) || password_verify($p, $storedPass))) {
+                    $matched = $pr;
+                    unset($matched['password']);
+                    break;
+                }
+            }
+        }
+    }
+    if ($matched) {
+        echo json_encode(['success' => true, 'profile' => $matched]);
+    } else {
+        echo json_encode(['success' => false, 'error' => 'Invalid Roll Number or Password. Only administrator-registered candidates are authorized.']);
+    }
+    exit;
+}
+
+// ---------------------------------------------------------------------
+// 0b. LIST SANITIZED EXAMS FOR CANDIDATE PORTAL (NO ANSWER KEYS)
+// ---------------------------------------------------------------------
+if ($action === 'list_exams') {
+    $allExams = ExamDB::getAllExams();
+    $safeExams = [];
+    foreach ($allExams as $ex) {
+        if (($ex['status'] ?? 'LIVE') !== 'LIVE') continue;
+        $safeExam = $ex;
+        unset($safeExam['file'], $safeExam['paperFile']);
+        if (isset($safeExam['questions']) && is_array($safeExam['questions'])) {
+            foreach ($safeExam['questions'] as &$q) {
+                unset($q['ans'], $q['answer'], $q['correctAnswer']);
+            }
+            unset($q);
+        }
+        $safeExams[] = $safeExam;
+    }
+    echo json_encode(['success' => true, 'exams' => $safeExams]);
+    exit;
+}
+
+// ---------------------------------------------------------------------
 // 0. SAVE STUDENT PRE-EXAM VERIFICATION PHOTO
 // ---------------------------------------------------------------------
 if ($action === 'save_verification_photo') {

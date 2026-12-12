@@ -294,6 +294,93 @@ function swEnforceExamPublishStatus($examId){
   return $exam;
 }
 
+// =====================================================================
+// JSON API BRIDGE FOR admin.html (XAMPP / LAN SERVER SYNC)
+// =====================================================================
+if(isset($_GET['api']) && $_GET['api'] === '1'){
+  header('Content-Type: application/json; charset=utf-8');
+  $rawBody = file_get_contents('php://input');
+  $payload = json_decode($rawBody, true);
+  if(!is_array($payload)) $payload = [];
+  $apiAction = $payload['action'] ?? ($_GET['action'] ?? '');
+
+  if($apiAction === 'admin_login'){
+    $tryPass = trim($payload['adminPass'] ?? '');
+    if($tryPass !== '' && hash_equals($PASS, $tryPass)){
+      $_SESSION['admin'] = true;
+      echo json_encode(['success' => true]);
+    } else {
+      http_response_code(403);
+      echo json_encode(['success' => false, 'error' => 'Invalid administrator password.']);
+    }
+    exit;
+  }
+
+  $tryPass = trim($payload['adminPass'] ?? '');
+  $apiAuthorized = !empty($_SESSION['admin']) || ($tryPass !== '' && hash_equals($PASS, $tryPass));
+  if(!$apiAuthorized){
+    http_response_code(403);
+    echo json_encode(['success' => false, 'error' => 'Unauthorized admin session. Please log in again.']);
+    exit;
+  }
+
+  if($apiAction === 'save_exam'){
+    $ex = $payload['exam'] ?? null;
+    if(!is_array($ex) || empty($ex['title'])){
+      echo json_encode(['success' => false, 'error' => 'Invalid exam payload.']);
+      exit;
+    }
+    $qs = is_array($ex['questions'] ?? null) ? $ex['questions'] : [];
+    $bad = swFindUnverifiedQuestions($qs);
+    if(count($bad) > 0){
+      $ex['status'] = 'DRAFT';
+    } elseif(empty($ex['status'])){
+      $ex['status'] = 'LIVE';
+    }
+    if(empty($ex['id'])) $ex['id'] = time();
+    if(empty($ex['qCount'])) $ex['qCount'] = count($qs);
+    if(empty($ex['created'])) $ex['created'] = date('Y-m-d H:i:s');
+    ExamDB::saveExam($ex);
+    echo json_encode(['success' => true, 'exam' => $ex, 'unverified' => $bad]);
+    exit;
+  }
+
+  if($apiAction === 'save_candidate'){
+    $cand = $payload['candidate'] ?? null;
+    if(!is_array($cand)){
+      echo json_encode(['success' => false, 'error' => 'Invalid candidate payload.']);
+      exit;
+    }
+    $roll = trim($cand['roll'] ?? $cand['username'] ?? '');
+    if($roll === ''){
+      echo json_encode(['success' => false, 'error' => 'Candidate Roll Number is required.']);
+      exit;
+    }
+    $cand['roll'] = $roll;
+    if(empty($cand['username'])) $cand['username'] = $roll;
+    $currProfiles = file_exists($profilesFile) ? json_decode(file_get_contents($profilesFile), true) : [];
+    if(!is_array($currProfiles)) $currProfiles = [];
+    $found = false;
+    foreach($currProfiles as $idx => $p){
+      $pRoll = trim($p['roll'] ?? $p['username'] ?? '');
+      if(strcasecmp($pRoll, $roll) === 0){
+        $currProfiles[$idx] = array_merge($p, $cand);
+        $found = true;
+        break;
+      }
+    }
+    if(!$found){
+      $currProfiles[] = $cand;
+    }
+    file_put_contents($profilesFile, json_encode($currProfiles, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+    echo json_encode(['success' => true]);
+    exit;
+  }
+
+  echo json_encode(['success' => false, 'error' => 'Unknown API action.']);
+  exit;
+}
+
 if($isAuth && $_SERVER['REQUEST_METHOD']==='POST'){
   $action = $_POST['action'] ?? '';
 

@@ -5026,9 +5026,31 @@ function logout(){
   location.href = 'index.html';
 }
 
+function formatApiError(err, fallback){
+  if(!err) return fallback || 'An unexpected error occurred.';
+  if(typeof err === 'string') return err;
+  if(typeof err.message === 'string') return err.message;
+  try { return JSON.stringify(err); } catch(e){ return fallback || 'An unexpected error occurred.'; }
+}
+
 // SYNC LIBRARY
 async function syncExams(notify){
   try{
+    try{
+      let apiResp = await fetch('exam_api.php?action=list_exams&t=' + Date.now());
+      if(apiResp.ok){
+        let apiData = await apiResp.json();
+        if(apiData && apiData.success === true && Array.isArray(apiData.exams) && apiData.exams.length > 0){
+          let filtered = apiData.exams.filter(e => !((e.category || '').toUpperCase().includes('VI CLASS')));
+          localStorage.setItem('sw_exams', JSON.stringify(filtered));
+          exams = filtered;
+          renderHome();
+          loadMocks();
+          if(notify) alert('Synchronized ' + filtered.length + ' assessments.');
+          return;
+        }
+      }
+    }catch(apiErr){}
     if(typeof dbGetExams === 'function'){
       let data = await dbGetExams();
       if(data && data.length > 0){
@@ -5173,10 +5195,11 @@ async function verifyExamCodeAndLaunch(){
       body: JSON.stringify({ code: entered, roll: (activeProfile.roll || 'SW001') })
     });
     let data = await resp.json();
+    if(!data || typeof data.success !== 'boolean') throw new Error('Invalid API response');
     if(!data.success){
       if(data.alreadySubmitted){
         closeExamCodeModal();
-        alert('⚠️ ' + data.error);
+        alert('⚠️ ' + formatApiError(data.error, 'Already submitted.'));
         if(data.result){
           showResultDetail(data.result);
         } else {
@@ -5188,7 +5211,7 @@ async function verifyExamCodeAndLaunch(){
       }
       let err = $('examCodeModalError');
       err.style.display = 'flex';
-      err.innerHTML = '<span>⚠️ ' + (data.error || 'Invalid Access Code.') + '</span>';
+      err.innerHTML = '<span>⚠️ ' + formatApiError(data.error, 'Invalid Access Code.') + '</span>';
       $('examCodeModalInput').focus();
       return;
     }
@@ -5218,9 +5241,10 @@ async function unlockExamByCodeDirect(inputId){
       body: JSON.stringify({ code: code, roll: (activeProfile.roll || 'SW001') })
     });
     let data = await resp.json();
+    if(!data || typeof data.success !== 'boolean') throw new Error('Invalid API response');
     if(!data.success){
       if(data.alreadySubmitted){
-        alert('⚠️ ' + data.error);
+        alert('⚠️ ' + formatApiError(data.error, 'Already submitted.'));
         el.value = '';
         if(data.result){
           showResultDetail(data.result);
@@ -5231,7 +5255,7 @@ async function unlockExamByCodeDirect(inputId){
         }
         return;
       }
-      alert('❌ ' + (data.error || 'Invalid Access Code. Please enter the valid code given by your instructor.'));
+      alert('❌ ' + formatApiError(data.error, 'Invalid Access Code. Please enter the valid code given by your instructor.'));
       el.focus();
       return;
     }
@@ -5859,10 +5883,11 @@ async function startServerWorldExam(){
       })
     });
     let data = await resp.json();
+    if(!data || typeof data.success !== 'boolean') throw new Error('Invalid API response');
     if(!data.success){
       if(data.alreadySubmitted){
         closeServerWorld();
-        alert('⚠️ ' + data.error);
+        alert('⚠️ ' + formatApiError(data.error, 'Already submitted.'));
         if(data.result){
           showResultDetail(data.result);
         } else {
@@ -5872,7 +5897,7 @@ async function startServerWorldExam(){
         }
         return;
       }
-      alert(data.error || 'Failed to start examination session.');
+      alert(formatApiError(data.error, 'Failed to start examination session.'));
       return;
     }
 
@@ -6443,19 +6468,20 @@ async function executeFinalSubmit(){
       })
     });
     let data = await resp.json();
+    if(!data || typeof data.success !== 'boolean') throw new Error('Invalid API response');
     if(!data.success){
       if(data.alreadySubmitted){
         sessionStorage.removeItem('sw_active_attempt');
         ServerWorldAttemptToken = null;
         closeServerWorld();
         await syncResults();
-        alert('ℹ️ ' + (data.error || 'This examination has already been submitted.'));
+        alert('ℹ️ ' + formatApiError(data.error, 'This examination has already been submitted.'));
         let prev = getCandidateSubmissionForExam(ServerWorldCurrentExam);
         if(prev) showResultDetail(prev);
         else switchTab('results');
         return;
       }
-      alert(data.error || 'Submission failed.');
+      alert(formatApiError(data.error, 'Submission failed.'));
       fallbackLocalSubmit();
       return;
     }
