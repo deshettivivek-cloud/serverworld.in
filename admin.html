@@ -1275,13 +1275,14 @@ async function syncToXamppAdmin(action, payload, silent){
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     });
+    const ct = (resp.headers.get('content-type') || '').toLowerCase();
     if(resp.status === 403 && action !== 'admin_login'){
-      if(!silent){
+      if(ct.includes('application/json') && !silent){
         alert('XAMPP Server Session expired. Please click Logout and sign in again in admin.html so changes save/delete on the server.');
       }
       return null;
     }
-    if(!resp.ok) return null;
+    if(!resp.ok || !ct.includes('application/json')) return null;
     const data = await resp.json();
     if(data && typeof data.success === 'boolean') return data;
   } catch(e){}
