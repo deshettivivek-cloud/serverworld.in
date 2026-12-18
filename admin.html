@@ -1295,14 +1295,17 @@ async function syncToXamppAdmin(action, payload, silent){
       body: JSON.stringify(body)
     });
     const ct = (resp.headers.get('content-type') || '').toLowerCase();
+    let data = null;
+    if(ct.includes('application/json')){
+      try { data = await resp.json(); } catch(e){}
+    }
     if(resp.status === 403 && action !== 'admin_login'){
-      if(ct.includes('application/json') && !silent){
+      if(data && typeof data.success === 'boolean' && !silent){
         alert('XAMPP Server Session expired. Please click Logout and sign in again in admin.html so changes save/delete on the server.');
       }
       return null;
     }
     if(!resp.ok || !ct.includes('application/json')) return null;
-    const data = await resp.json();
     if(data && typeof data.success === 'boolean') return data;
   } catch(e){}
   return null;
@@ -1333,9 +1336,12 @@ async function uploadExamMediaAsset(examId, dataUri, options = {}) {
     });
     let data = null;
     try { data = await resp.json(); } catch (e) { data = null; }
-    if (!resp.ok || !data || !data.success || !data.url) {
+    const isPhpJson = data && typeof data.success === 'boolean';
+    if (!resp.ok || !isPhpJson || !data.url) {
+      const backendUnavailable = !isPhpJson && (resp.status === 404 || resp.status === 403 || resp.status === 405);
       return {
         ok: false,
+        backendUnavailable,
         httpStatus: resp.status,
         error: (data && data.error) || `Media upload failed (HTTP ${resp.status || 'network'})`
       };
@@ -1371,6 +1377,9 @@ async function dehydrateExamMediaAssets(examObj, options = {}) {
         deduplicatedCount++;
         return cached.url;
       }
+      if (cached.backendUnavailable) {
+        return val;
+      }
       failedAssets.push({ qNum, field: fieldLabel, error: cached.error });
       return val;
     }
@@ -1380,6 +1389,10 @@ async function dehydrateExamMediaAssets(examObj, options = {}) {
       if (res.deduplicated) deduplicatedCount++;
       else uploadedCount++;
       return res.url;
+    }
+    if (res && res.backendUnavailable) {
+      cache.set(key, { ok: false, backendUnavailable: true });
+      return val;
     }
     const errMsg = (res && res.error) || 'Failed to upload media asset.';
     cache.set(key, { ok: false, error: errMsg });
