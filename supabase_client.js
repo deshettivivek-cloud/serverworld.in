@@ -105,7 +105,7 @@ async function dbGetExams() {
         .from('exams')
         .select('*')
         .order('id', { ascending: false });
-      if (data && data.length > 0) {
+      if (!error && Array.isArray(data)) {
         // Map database column names to local camelCase if needed
         const mapped = data.map(e => ({
           ...e,
@@ -125,6 +125,39 @@ async function dbGetExams() {
     console.warn('Error fetching exams from cloud:', e);
   }
   return JSON.parse(localStorage.getItem('sw_exams') || '[]');
+}
+
+async function dbUploadExamAsset(examId, dataUrl, filenameHint) {
+  const bucket = window.SW_SUPABASE_STORAGE_BUCKET || 'exam-assets';
+  if (!supabaseClient || !supabaseClient.storage) {
+    return { skipped: true, reason: 'Supabase client storage unavailable.' };
+  }
+  try {
+    const m = String(dataUrl || '').match(/^data:(image\/(?:png|jpeg|jpg));base64,(.+)$/i);
+    if (!m) return { skipped: true, reason: 'Invalid image data URI.' };
+    const mime = m[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : m[1].toLowerCase();
+    const ext = mime === 'image/png' ? 'png' : 'jpg';
+    const binStr = atob(m[2].replace(/\s+/g, ''));
+    const bytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+    const blob = new Blob([bytes], { type: mime });
+    let hashHex = '';
+    if (window.crypto && window.crypto.subtle) {
+      const digest = await window.crypto.subtle.digest('SHA-256', bytes);
+      hashHex = Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
+    } else {
+      hashHex = String(Date.now());
+    }
+    const objPath = `exams/${examId}/${filenameHint || (hashHex + '.' + ext)}`;
+    const { data, error } = await supabaseClient.storage.from(bucket).upload(objPath, blob, { contentType: mime, upsert: true });
+    if (error) {
+      return { skipped: true, error: error.message || String(error) };
+    }
+    const { data: pubData } = supabaseClient.storage.from(bucket).getPublicUrl(data.path || objPath);
+    return { ok: true, url: pubData && pubData.publicUrl ? pubData.publicUrl : objPath, path: objPath };
+  } catch (e) {
+    return { skipped: true, error: e && e.message ? e.message : String(e) };
+  }
 }
 
 async function dbSaveExam(exam) {

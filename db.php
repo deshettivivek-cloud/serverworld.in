@@ -7,6 +7,7 @@
 class ExamDB {
     private static $pdo = null;
     private static $isMysql = false;
+    private static $lastMediaCleanup = null;
     private static $examsFile;
     private static $resultsFile;
     private static $attemptsFile;
@@ -186,20 +187,52 @@ class ExamDB {
         return $id;
     }
 
+    public static function getLastMediaCleanup() {
+        return self::$lastMediaCleanup;
+    }
+
     public static function deleteExam($id) {
+        self::$lastMediaCleanup = null;
+        if ($id === null || $id === '' || !preg_match('/^\d{1,18}$/', trim((string)$id))) {
+            return false;
+        }
         $id = intval($id);
+        if ($id <= 0) {
+            return false;
+        }
+
         $exams = self::getAllExams();
-        $filtered = array_values(array_filter($exams, function($e) use ($id) {
-            return intval($e['id']) !== $id;
-        }));
-        file_put_contents(self::$examsFile, json_encode($filtered, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+        $deletedExam = null;
+        $filtered = [];
+        foreach ($exams as $e) {
+            if (intval($e['id'] ?? 0) === $id) {
+                $deletedExam = $e;
+            } else {
+                $filtered[] = $e;
+            }
+        }
+
+        $jsonOut = json_encode(array_values($filtered), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+        if ($jsonOut === false || @file_put_contents(self::$examsFile, $jsonOut, LOCK_EX) === false) {
+            return false;
+        }
 
         if (self::$isMysql) {
             try {
                 $stmt = self::$pdo->prepare("DELETE FROM exams WHERE id = ?");
                 $stmt->execute([$id]);
-            } catch (Exception $e) {}
+            } catch (Exception $e) {
+                return false;
+            }
         }
+
+        if (!function_exists('swCleanupDeletedExamMedia') && is_file(__DIR__ . '/media.php')) {
+            require_once __DIR__ . '/media.php';
+        }
+        if (function_exists('swCleanupDeletedExamMedia')) {
+            self::$lastMediaCleanup = swCleanupDeletedExamMedia($id, $deletedExam, $filtered);
+        }
+
         return true;
     }
 
@@ -1399,6 +1432,7 @@ class ExamDB {
                 'explanation' => $q['explanation'] ?? '',
                 'topic' => $q['topic'] ?? '',
                 'image' => $q['image'] ?? ($q['img'] ?? ($q['image_url'] ?? '')),
+                'optionImages' => $q['optionImages'] ?? null,
                 'passage' => $q['passage'] ?? ($q['comprehension'] ?? '')
             ];
         }
@@ -1558,3 +1592,74 @@ class ExamDB {
 
 // Auto-initialize on include
 ExamDB::init();
+
+function swGetTrustedOrigins(): array {
+    $origins = [];
+    $host = trim((string)($_SERVER['HTTP_HOST'] ?? ''));
+    if ($host !== '') {
+        $origins[] = 'http://' . $host;
+        $origins[] = 'https://' . $host;
+    }
+    $port = trim((string)($_SERVER['SERVER_PORT'] ?? ''));
+    foreach (['localhost', '127.0.0.1'] as $localHost) {
+        $origins[] = 'http://' . $localHost;
+        $origins[] = 'https://' . $localHost;
+        if ($port !== '' && $port !== '80' && $port !== '443') {
+            $origins[] = 'http://' . $localHost . ':' . $port;
+            $origins[] = 'https://' . $localHost . ':' . $port;
+        }
+    }
+    $envOrigins = getenv('SW_TRUSTED_ORIGINS');
+    if (is_string($envOrigins) && trim($envOrigins) !== '') {
+        foreach (explode(',', $envOrigins) as $o) {
+            $o = rtrim(trim($o), '/');
+            if ($o !== '') $origins[] = $o;
+        }
+    }
+    return array_values(array_unique($origins));
+}
+
+function swIsTrustedOrigin(?string $origin): bool {
+    if ($origin === null || trim($origin) === '') return true;
+    $norm = rtrim(trim($origin), '/');
+    return in_array($norm, swGetTrustedOrigins(), true);
+}
+
+function swApplyStrictCorsHeaders(): void {
+    $origin = trim((string)($_SERVER['HTTP_ORIGIN'] ?? ''));
+    if ($origin !== '' && swIsTrustedOrigin($origin)) {
+        header('Access-Control-Allow-Origin: ' . $origin);
+        header('Access-Control-Allow-Credentials: true');
+        header('Vary: Origin');
+    }
+    header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
+    header('Access-Control-Allow-Headers: Content-Type, X-CSRF-Token');
+}
+
+function swEnsureCsrfToken(): string {
+    if (session_status() === PHP_SESSION_NONE) {
+        @session_start();
+    }
+    if (empty($_SESSION['sw_csrf_token']) || !is_string($_SESSION['sw_csrf_token'])) {
+        $_SESSION['sw_csrf_token'] = bin2hex(random_bytes(32));
+    }
+    return $_SESSION['sw_csrf_token'];
+}
+
+function swEnforceWriteSecurity(array $payload = []): void {
+    $origin = trim((string)($_SERVER['HTTP_ORIGIN'] ?? ''));
+    if ($origin !== '' && !swIsTrustedOrigin($origin)) {
+        http_response_code(403);
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode(['success' => false, 'error' => 'Untrusted request origin.']);
+        exit;
+    }
+    $expected = swEnsureCsrfToken();
+    $provided = trim((string)($_SERVER['HTTP_X_CSRF_TOKEN'] ?? $payload['csrf_token'] ?? $_POST['csrf_token'] ?? ''));
+    if ($provided === '' || !hash_equals($expected, $provided)) {
+        http_response_code(403);
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode(['success' => false, 'error' => 'Invalid or missing CSRF token.']);
+        exit;
+    }
+}

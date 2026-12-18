@@ -1263,16 +1263,35 @@ function checkAuth(){
   }
 }
 
+let __swCsrfTokenCache = '';
+async function swGetCsrfToken(forceRefresh) {
+  if (__swCsrfTokenCache && !forceRefresh) return __swCsrfTokenCache;
+  try {
+    const r = await fetch('admin.php?api=1&action=csrf_token', { credentials: 'same-origin' });
+    if (r.ok) {
+      const d = await r.json();
+      if (d && d.csrf_token) {
+        __swCsrfTokenCache = d.csrf_token;
+        return __swCsrfTokenCache;
+      }
+    }
+  } catch (e) {}
+  return '';
+}
+
 async function syncToXamppAdmin(action, payload, silent){
   try {
+    const csrf = await swGetCsrfToken();
     const body = Object.assign({ action }, payload || {});
     if(!body.adminPass){
       body.adminPass = sessionStorage.getItem('sw_xampp_admin_pass') || '';
     }
+    const headers = { 'Content-Type': 'application/json' };
+    if(csrf) headers['X-CSRF-Token'] = csrf;
     const resp = await fetch('admin.php?api=1', {
       method: 'POST',
       credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(body)
     });
     const ct = (resp.headers.get('content-type') || '').toLowerCase();
@@ -1292,15 +1311,167 @@ async function syncToXamppAdmin(action, payload, silent){
   return null;
 }
 
+function isSupportedDataImageUri(val) {
+  return typeof val === 'string' && /^data:image\/(png|jpeg|jpg);base64,/i.test(val.trim());
+}
+
+async function uploadExamMediaAsset(examId, dataUri, options = {}) {
+  if (typeof options.uploader === 'function') {
+    return await options.uploader(examId, dataUri);
+  }
+  const body = {
+    examId,
+    data_url: dataUri,
+    adminPass: options.adminPass || sessionStorage.getItem('sw_xampp_admin_pass') || ''
+  };
+  try {
+    const csrf = typeof swGetCsrfToken === 'function' ? await swGetCsrfToken() : '';
+    const headers = { 'Content-Type': 'application/json' };
+    if (csrf) headers['X-CSRF-Token'] = csrf;
+    const resp = await fetch(options.mediaEndpoint || 'media.php', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(body)
+    });
+    let data = null;
+    try { data = await resp.json(); } catch (e) { data = null; }
+    const isPhpJson = data && typeof data.success === 'boolean';
+    if (!resp.ok || !isPhpJson || !data.url) {
+      const backendUnavailable = !isPhpJson && (resp.status === 404 || resp.status === 403 || resp.status === 405);
+      return {
+        ok: false,
+        backendUnavailable,
+        httpStatus: resp.status,
+        error: (data && data.error) || `Media upload failed (HTTP ${resp.status || 'network'})`
+      };
+    }
+    return {
+      ok: true,
+      url: data.url,
+      sha256: data.sha256 || null,
+      deduplicated: !!data.deduplicated
+    };
+  } catch (err) {
+    return { ok: false, httpStatus: 0, error: (err && err.message) ? err.message : 'Media upload network error.' };
+  }
+}
+
+async function dehydrateExamMediaAssets(examObj, options = {}) {
+  if (!examObj || !Array.isArray(examObj.questions)) {
+    return { ok: true, uploadedCount: 0, deduplicatedCount: 0, failedCount: 0, failedAssets: [] };
+  }
+  if (!examObj.id) examObj.id = Date.now();
+  const examId = examObj.id;
+  const cache = new Map();
+  let uploadedCount = 0;
+  let deduplicatedCount = 0;
+  const failedAssets = [];
+
+  const convertValue = async (val, qNum, fieldLabel) => {
+    if (!isSupportedDataImageUri(val)) return val;
+    const key = val.trim();
+    if (cache.has(key)) {
+      const cached = cache.get(key);
+      if (cached.ok) {
+        deduplicatedCount++;
+        return cached.url;
+      }
+      if (cached.backendUnavailable) {
+        return val;
+      }
+      failedAssets.push({ qNum, field: fieldLabel, error: cached.error });
+      return val;
+    }
+    const res = await uploadExamMediaAsset(examId, key, options);
+    if (res && res.ok && res.url) {
+      cache.set(key, res);
+      if (res.deduplicated) deduplicatedCount++;
+      else uploadedCount++;
+      return res.url;
+    }
+    if (res && res.backendUnavailable) {
+      cache.set(key, { ok: false, backendUnavailable: true });
+      return val;
+    }
+    const errMsg = (res && res.error) || 'Failed to upload media asset.';
+    cache.set(key, { ok: false, error: errMsg });
+    failedAssets.push({ qNum, field: fieldLabel, error: errMsg });
+    return val;
+  };
+
+  for (const q of examObj.questions) {
+    if (!q || typeof q !== 'object') continue;
+    const qNum = q.num || '?';
+    if (isSupportedDataImageUri(q.image)) {
+      q.image = await convertValue(q.image, qNum, 'image');
+    }
+    if (isSupportedDataImageUri(q.visualFallbackStem)) {
+      q.visualFallbackStem = await convertValue(q.visualFallbackStem, qNum, 'visualFallbackStem');
+    }
+    if (Array.isArray(q.optionImages)) {
+      for (let i = 0; i < q.optionImages.length; i++) {
+        if (isSupportedDataImageUri(q.optionImages[i])) {
+          q.optionImages[i] = await convertValue(q.optionImages[i], qNum, `optionImages[${i}]`);
+        }
+      }
+    }
+    if (Array.isArray(q.visualFallbackBlocks)) {
+      for (let i = 0; i < q.visualFallbackBlocks.length; i++) {
+        const blk = q.visualFallbackBlocks[i];
+        if (blk && String(blk.type || '').toUpperCase() === 'IMAGE' && isSupportedDataImageUri(blk.value)) {
+          blk.value = await convertValue(blk.value, qNum, `visualFallbackBlocks[${i}]`);
+        }
+      }
+    }
+    if (Array.isArray(q.content_blocks)) {
+      for (let i = 0; i < q.content_blocks.length; i++) {
+        const blk = q.content_blocks[i];
+        if (blk && String(blk.type || '').toUpperCase() === 'IMAGE' && isSupportedDataImageUri(blk.value)) {
+          blk.value = await convertValue(blk.value, qNum, `content_blocks[${i}]`);
+        }
+      }
+    }
+    if (Array.isArray(q.options_structured)) {
+      for (let oIdx = 0; oIdx < q.options_structured.length; oIdx++) {
+        const optBlocks = q.options_structured[oIdx];
+        if (!Array.isArray(optBlocks)) continue;
+        for (let bIdx = 0; bIdx < optBlocks.length; bIdx++) {
+          const blk = optBlocks[bIdx];
+          if (blk && String(blk.type || '').toUpperCase() === 'IMAGE' && isSupportedDataImageUri(blk.value)) {
+            blk.value = await convertValue(blk.value, qNum, `options_structured[${oIdx}][${bIdx}]`);
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    ok: failedAssets.length === 0,
+    uploadedCount,
+    deduplicatedCount,
+    failedCount: failedAssets.length,
+    failedAssets
+  };
+}
+
 (function hookXamppSync(){
   if(typeof window.dbSaveExam === 'function' && !window.__swXamppExamHooked){
     const origSaveExam = window.dbSaveExam;
-    window.dbSaveExam = async function(examObj){
+    window.dbSaveExam = async function(examObj, saveOpts){
+      const mediaRes = await dehydrateExamMediaAssets(examObj, saveOpts || {});
+      if(!mediaRes.ok){
+        const errText = `Persistent media upload failed for ${mediaRes.failedCount} image(s) (${mediaRes.failedAssets[0].error}). Original Base64 data was preserved and the exam was NOT marked as saved.`;
+        if(!(saveOpts && saveOpts.silent)){
+          alert('Warning: ' + errText);
+        }
+        return { error: { message: errText }, mediaUploadFailed: true, mediaResult: mediaRes, xamppSaved: false };
+      }
       const xamppRes = await syncToXamppAdmin('save_exam', { exam: examObj });
       let supaRes = null;
       try { supaRes = await origSaveExam(examObj); } catch(e){ supaRes = { error: e }; }
       if(xamppRes && xamppRes.success){
-        return { data: [xamppRes.exam || examObj], xamppSaved: true, supabaseError: supaRes && supaRes.error ? supaRes.error : null };
+        return { data: [xamppRes.exam || examObj], xamppSaved: true, mediaResult: mediaRes, supabaseError: supaRes && supaRes.error ? supaRes.error : null };
       }
       return supaRes;
     };
@@ -1766,26 +1937,9 @@ async function handleCreateExam(e){
     parsedQuestions = parseQuestionsFromTextAndImages(rawQText, window.tempCeImages || []);
   }
 
-  const criticalIssues = [];
-  parsedQuestions.forEach(q => {
-    const qNo = q.num || '?';
-    const stem = (q.q || '').trim();
-    const opts = q.opts || [];
-    const hasOptImgs = Array.isArray(q.optionImages) && q.optionImages.length === 4;
-    if (!stem || /^Question\s+\d+\s*:?\s*$/i.test(stem)) {
-      criticalIssues.push(`Q${qNo} (missing statement)`);
-    } else if (/[\uE000-\uF8FF\uFFFD]/.test(stem) || opts.some(o => /[\uE000-\uF8FF\uFFFD]/.test(o || ''))) {
-      criticalIssues.push(`Q${qNo} (unresolved Unicode glyph)`);
-    } else if (q.type !== 'blank' && !hasOptImgs && (opts.length < 4 || opts.slice(0, 4).some((o, idx) => !o || !o.trim() || o.trim() === `Option ${idx + 1}`))) {
-      criticalIssues.push(`Q${qNo} (incomplete options)`);
-    } else if (/\b(as shown in figure|shown in the figure|following figure|given circuit|force time graph)\b/i.test(stem) && !q.image && !hasOptImgs) {
-      criticalIssues.push(`Q${qNo} (missing required diagram)`);
-    } else if (q.review_status === 'needs_review' || validateKatexString(stem).length > 0 || opts.some(o => validateKatexString(o || '').length > 0)) {
-      criticalIssues.push(`Q${qNo} (needs review / KaTeX error)`);
-    }
-  });
-  if (criticalIssues.length > 0 && !window.__swBypassPublishGuard) {
-    alert(`Assessment saved as DRAFT (not published to students).\n\n${criticalIssues.length} extraction issue(s) need review:\n${criticalIssues.slice(0, 12).join(', ')}\n\nOpening Question Manager so you can review and fix them before publishing LIVE.`);
+  const pubCheck = validateExamForPublication(parsedQuestions, window.lastPageTelemetry || []);
+  if (!pubCheck.canPublish && !window.__swBypassPublishGuard) {
+    alert(`Assessment saved as DRAFT (not published to students).\n\n${pubCheck.criticalIssues.length} CRITICAL extraction issue(s) need review:\n${pubCheck.criticalIssues.slice(0, 12).join(', ')}\n\nOpening Question Manager so you can review and fix them before publishing LIVE.`);
   }
 
   const newExam = {
@@ -1800,16 +1954,19 @@ async function handleCreateExam(e){
     certificateThreshold: cert,
     single_attempt: (testType === 'live'),
     paperType: 'interactive',
-    status: (criticalIssues.length > 0 && !window.__swBypassPublishGuard) ? 'DRAFT' : 'LIVE',
+    status: (!pubCheck.canPublish && !window.__swBypassPublishGuard) ? 'DRAFT' : 'LIVE',
     questions: parsedQuestions
   };
 
   exams.push(newExam);
   saveAllState();
   let xamppSaved = false;
+  let saveFailed = false;
   if(typeof dbSaveExam === 'function'){
     const saveRes = await dbSaveExam(newExam);
-    if(saveRes && saveRes.xamppSaved){
+    if(saveRes && saveRes.mediaUploadFailed){
+      saveFailed = true;
+    } else if(saveRes && saveRes.xamppSaved){
       xamppSaved = true;
       if(saveRes.supabaseError){
         console.warn('Supabase cloud sync skipped/failed (saved on XAMPP server):', saveRes.supabaseError);
@@ -1818,10 +1975,20 @@ async function handleCreateExam(e){
       alert('Warning: Exam saved locally, but cloud sync to Supabase failed: ' + (saveRes.error.message || JSON.stringify(saveRes.error)));
     }
   } else {
-    const xamppRes = await syncToXamppAdmin('save_exam', { exam: newExam });
-    if(xamppRes && xamppRes.success) xamppSaved = true;
+    const mediaRes = await dehydrateExamMediaAssets(newExam);
+    if(!mediaRes.ok){
+      saveFailed = true;
+      alert(`Warning: Persistent media upload failed for ${mediaRes.failedCount} image(s). Original Base64 data was preserved.`);
+    } else {
+      const xamppRes = await syncToXamppAdmin('save_exam', { exam: newExam });
+      if(xamppRes && xamppRes.success) xamppSaved = true;
+    }
   }
   renderAll();
+  if(saveFailed){
+    showFlash(`⚠️ Assessment '${title}' was kept locally with Base64 images because persistent media upload failed.`);
+    return;
+  }
 
   window.tempCeQuestions = null;
   window.tempCeImages = null;
@@ -2016,6 +2183,37 @@ function trimCanvasVertical(srcCanvas, pad = 8) {
   return out;
 }
 
+function cropPdfRegionFromCanvas(pageCanvas, viewport, scale, pdfBox, cropType = 'expression') {
+  if (!pageCanvas || !viewport || !pdfBox) return null;
+  const padX = (cropType === 'option') ? 0 : (cropType === 'expression' ? 1.5 : 6);
+  const padY = (cropType === 'expression' || cropType === 'option') ? 2 : (cropType === 'stem' ? 6 : 4);
+  const pxLeft = Math.max(0, Math.floor((pdfBox.xMin - padX) * scale));
+  const pxRight = Math.min(pageCanvas.width, Math.ceil((pdfBox.xMax + padX) * scale));
+  const pxTop = Math.max(0, Math.floor(viewport.height - (pdfBox.yTop + padY) * scale));
+  const pxBot = Math.min(pageCanvas.height, Math.ceil(viewport.height - (pdfBox.yBot - padY) * scale));
+  const cropW = pxRight - pxLeft;
+  const maxCropH = Math.floor(pageCanvas.height * 0.65);
+  const cropH = Math.min(maxCropH, pxBot - pxTop);
+  if (cropW < 18 || cropH < 14) return null;
+
+  const out = document.createElement('canvas');
+  out.width = cropW;
+  out.height = cropH;
+  const ctx = out.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, cropW, cropH);
+  ctx.drawImage(pageCanvas, pxLeft, pxTop, cropW, cropH, 0, 0, cropW, cropH);
+  const trimmed = trimCanvasVertical(out, 6);
+  if (trimmed.width < 16 || trimmed.height < 12) return null;
+  return {
+    dataUrl: trimmed.toDataURL('image/png'),
+    width: trimmed.width,
+    height: trimmed.height,
+    cropType,
+    pdfBox
+  };
+}
+
 function stitchCanvasesVertical(c1, c2) {
   const w = Math.max(c1.width, c2.width);
   const h = c1.height + c2.height + 4;
@@ -2091,8 +2289,10 @@ function extractGraphicalOptionsFromPage(pageItems, pageCanvas, viewport, scale,
   return { optImages, stemBottomPdf: optTopPdf + 4 };
 }
 
-async function extractVectorRadicalsFromPage(page) {
+async function extractVectorGeometryFromPage(page) {
   const radicals = [];
+  const hBars = [];
+  const vBars = [];
   try {
     const ops = await page.getOperatorList();
     let curM = [1, 0, 0, 1, 0, 0];
@@ -2114,7 +2314,7 @@ async function extractVectorRadicalsFromPage(page) {
       } else if (fn === pdfjsLib.OPS.constructPath && args && Array.isArray(args[1])) {
         const coords = args[1];
         const pts = coords.length / 2;
-        if (pts < 5 || pts > 20) continue;
+        if (pts < 2 || pts > 20) continue;
         let minX = 9e9, maxX = -9e9, minY = 9e9, maxY = -9e9;
         for (let j = 0; j + 1 < coords.length; j += 2) {
           const x = curM[0] * coords[j] + curM[2] * coords[j + 1] + curM[4];
@@ -2123,9 +2323,18 @@ async function extractVectorRadicalsFromPage(page) {
           if (y < minY) minY = y; if (y > maxY) maxY = y;
         }
         const w = maxX - minX, h = maxY - minY;
+        // Horizontal fraction bars (vinculums): 2-5 pts, thin vertical span, width 4..380pt (supports wide integral fractions, excludes full-page rules)
+        if (pts <= 5 && h <= 2.5 && w >= 4 && w <= 380) {
+          hBars.push({ minX, maxX, y: (minY + maxY) / 2, w });
+          continue;
+        }
+        // Vertical absolute-value bars: 2-5 pts, thin horizontal span, height 8..24pt
+        if (pts <= 5 && w <= 2.0 && h >= 8 && h <= 24) {
+          vBars.push({ x: (minX + maxX) / 2, minY, maxY, y: (minY + maxY) / 2, h });
+          continue;
+        }
         // Radical geometry: checkmark + overbar (wider than 10pt, height 8..55pt, not a full-page border)
-        if (w >= 10 && w <= 260 && h >= 8 && h <= 55) {
-          // Verify at least one point is near top-right (overbar) and one near bottom-left (checkmark dip)
+        if (pts >= 5 && w >= 10 && w <= 260 && h >= 8 && h <= 55) {
           let hasTopRight = false, hasBottomLeft = false;
           for (let j = 0; j + 1 < coords.length; j += 2) {
             const x = curM[0] * coords[j] + curM[2] * coords[j + 1] + curM[4];
@@ -2140,9 +2349,13 @@ async function extractVectorRadicalsFromPage(page) {
       }
     }
   } catch (e) {}
-  // Sort smallest-first so nested radicals resolve inside-out
   radicals.sort((a, b) => a.area - b.area);
-  return radicals;
+  return { radicals, hBars, vBars };
+}
+
+async function extractVectorRadicalsFromPage(page) {
+  const geo = await extractVectorGeometryFromPage(page);
+  return geo.radicals;
 }
 
 function applyVectorRadicalsToItems(items, radicals) {
@@ -2180,36 +2393,110 @@ function applyVectorRadicalsToItems(items, radicals) {
 }
 
 function attachHatItems(items) {
+  if (!items || !items.length) return items || [];
   const used = new Set();
-  const hats = items.filter((it, idx) => {
-    const s = (it.str || '').trim();
-    if (s === '\uF024' || s === '\\hat{}') { return true; }
-    return false;
-  });
-  if (!hats.length) return items;
   const out = items.map(it => ({ ...it }));
+
+  // 1. Attach two-part or combined vector arrows (\upsilon + \rho above a single-letter variable like F, S)
   for (let i = 0; i < out.length; i++) {
+    if (used.has(i)) continue;
     const s = (out[i].str || '').trim();
-    if (s !== '\uF024' && s !== '\\hat{}') continue;
+    let vecParts = null;
+    let vCx = out[i].x + (out[i].w || 6) / 2;
+    let vY = out[i].y;
+
+    if (s === '\\upsilon \\rho' || s === '\uF075\uF072') {
+      vecParts = [i];
+    } else if (s === '\\upsilon' || s === '\uF075') {
+      const rhoIdx = out.findIndex((o, k) => {
+        if (k === i || used.has(k)) return false;
+        const rs = (o.str || '').trim();
+        return (rs === '\\rho' || rs === '\uF072') &&
+          Math.abs(o.y - out[i].y) <= 2.5 &&
+          o.x >= out[i].x - 2 && o.x <= out[i].x + 10;
+      });
+      if (rhoIdx >= 0) {
+        vecParts = [i, rhoIdx];
+        vCx = (out[i].x + out[rhoIdx].x + (out[rhoIdx].w || 5)) / 2;
+      }
+    }
+
+    if (vecParts) {
+      let bestIdx = -1, bestDist = 999;
+      for (let j = 0; j < out.length; j++) {
+        if (vecParts.includes(j) || used.has(j)) continue;
+        const bs = (out[j].str || '').trim();
+        if (!/^[A-Za-z]$/.test(bs)) continue;
+        const bCx = out[j].x + (out[j].w || 6) / 2;
+        const dy = vY - out[j].y;
+        const dx = Math.abs(vCx - bCx);
+        if (dy >= 4.0 && dy <= 14.0 && dx <= 8.5 && dx < bestDist) {
+          bestDist = dx;
+          bestIdx = j;
+        }
+      }
+      if (bestIdx >= 0) {
+        out[bestIdx].str = '\\vec{' + out[bestIdx].str.trim() + '}';
+        vecParts.forEach(idx => used.add(idx));
+      }
+    }
+  }
+
+  // 2. Attach hat tokens (\uF024, \hat{}, or small ASCII ^) to i/j/k or trailing i/j/k in combined items like "ai"
+  for (let i = 0; i < out.length; i++) {
+    if (used.has(i)) continue;
+    const s = (out[i].str || '').trim();
+    const isPuaHat = (s === '\uF024' || s === '\\hat{}');
+    const isCaretHat = (s === '^' && (out[i].h || 10) < 9.5);
+    if (!isPuaHat && !isCaretHat) continue;
+
     const hCx = out[i].x + (out[i].w || 4) / 2;
-    let bestIdx = -1, bestDist = 999;
+    let bestIdx = -1, bestDist = 999, bestTrailing = false;
     for (let j = 0; j < out.length; j++) {
       if (i === j || used.has(j)) continue;
       const bs = (out[j].str || '').trim();
-      if (!/^[ijk]$/i.test(bs)) continue;
-      const bCx = out[j].x + (out[j].w || 4) / 2;
-      const dy = out[i].y - out[j].y;
-      const dx = Math.abs(hCx - bCx);
-      if (dy >= 1.0 && dy <= 9.0 && dx <= 6.5 && dx < bestDist) {
-        bestDist = dx;
-        bestIdx = j;
+      if (/^[ijk]$/i.test(bs)) {
+        const bCx = out[j].x + (out[j].w || 4) / 2;
+        const dy = out[i].y - out[j].y;
+        const dx = Math.abs(hCx - bCx);
+        if (dy >= 1.0 && dy <= 12.5 && dx <= 6.5 && dx < bestDist) {
+          bestDist = dx;
+          bestIdx = j;
+          bestTrailing = false;
+        }
+      } else if (/^([ijk])(\s+.*)$/i.test(bs) && !bs.includes('\\hat')) {
+        const dy = out[i].y - out[j].y;
+        const dx = Math.abs(hCx - (out[j].x + 2.0));
+        if (dy >= 1.0 && dy <= 12.5 && hCx >= out[j].x - 3.0 && hCx <= out[j].x + 8.0 && dx < bestDist) {
+          bestDist = dx;
+          bestIdx = j;
+          bestTrailing = 'leading';
+        }
+      } else if (/^[a-zA-Z0-9]+[ijk]$/.test(bs) && !bs.includes('\\hat')) {
+        const bW = out[j].w || (bs.length * 4.5);
+        const trailX = out[j].x + bW - 2.0;
+        const dy = out[i].y - out[j].y;
+        const dx = Math.abs(hCx - trailX);
+        if (dy >= 1.0 && dy <= 12.5 && hCx >= out[j].x + bW * 0.4 && hCx <= out[j].x + bW + 3.0 && dx < bestDist) {
+          bestDist = dx;
+          bestIdx = j;
+          bestTrailing = 'trailing';
+        }
       }
     }
     if (bestIdx >= 0) {
-      out[bestIdx].str = '\\hat{' + out[bestIdx].str.trim() + '}';
+      const bs = out[bestIdx].str.trim();
+      if (bestTrailing === 'leading') {
+        out[bestIdx].str = '\\hat{' + bs[0] + '}' + bs.slice(1);
+      } else if (bestTrailing === 'trailing') {
+        out[bestIdx].str = bs.slice(0, -1) + '\\hat{' + bs.slice(-1) + '}';
+      } else {
+        out[bestIdx].str = '\\hat{' + bs + '}';
+      }
       used.add(i);
     }
   }
+
   return out.filter((_, idx) => !used.has(idx));
 }
 
@@ -2219,15 +2506,14 @@ function splitItemsWithEmbeddedSubscripts(items) {
   for (const it of items) {
     const s = it.str || '';
     const w = it.w || (s.length * 5);
-    const hasSmallInside = items.some(other =>
+    const hasSiblingInside = items.some(other =>
       other !== it &&
       Math.abs(other.y - it.y) <= 8.5 &&
-      (other.h || 10) < (it.h || 11) * 0.85 &&
       other.x > it.x + 2 &&
       other.x < it.x + w - 2
     );
     const hasMultiSpace = /\S\s{2,}\S/.test(s);
-    if (s.length >= 2 && w > 8 && (hasSmallInside || hasMultiSpace)) {
+    if (s.length >= 2 && w > 8 && ((hasSiblingInside && /\S\s+\S/.test(s)) || hasMultiSpace)) {
       // Split into non-whitespace tokens with proportional X coordinates
       const re = /\S+/g;
       let m;
@@ -2258,6 +2544,7 @@ function linearizeBaselineItems(items) {
 
   // Never wrap \hat{} or \uF024 as a bare superscript; normalize stray \hat{}
   let out = '';
+  let prevNormal = null;
   for (let i = 0; i < clean.length; i++) {
     const it = clean[i];
     let t = it.str.trim();
@@ -2265,7 +2552,8 @@ function linearizeBaselineItems(items) {
     const isOpToken = /^[=+\-*/<>]$/.test(t);
     const isSmall = !it.isCompositeMath && !isHatToken && !isOpToken && (it.h || baseH) < baseH * 0.78 && t.length <= 8;
     const isSupSign = /^[+\-–−]$/.test(t) && (it.y - baseY) > 2.2;
-    const dy = it.y - baseY;
+    const refY = (isSmall && prevNormal && Math.abs(it.x - (prevNormal.x + (prevNormal.w || 5))) <= 5.5) ? prevNormal.y : baseY;
+    const dy = it.y - refY;
     if ((isSmall || isSupSign) && dy > 2.0 && out.length > 0 && !out.endsWith(' ')) {
       out += '^{' + t.replace(/\s+/g, '') + '}';
       continue;
@@ -2275,6 +2563,7 @@ function linearizeBaselineItems(items) {
       continue;
     }
     if (isHatToken) continue;
+    if (!isSmall && (it.h || baseH) >= baseH * 0.78) prevNormal = it;
     if (out.length > 0 && !out.endsWith(' ') && !out.endsWith('{') && !/^[,.;:)\]]$/.test(t)) {
       out += ' ';
     }
@@ -2292,8 +2581,8 @@ function linearizeBaselineItems(items) {
 
 function collapseTallBracketStacks(items) {
   const bracketMap = {
-    '\uF0E6': '(', '\uF0E7': '|', '\uF0E8': '(', '\uF0E9': '[', '\uF0EA': '|', '\uF0EB': '[',
-    '\uF0F6': ')', '\uF0F7': '|', '\uF0F8': ')', '\uF0F9': ']', '\uF0FA': '|', '\uF0FB': ']',
+    '\uF0E6': '(', '\uF0E7': '(', '\uF0E8': '(', '\uF0E9': '[', '\uF0EA': '[', '\uF0EB': '[',
+    '\uF0F6': ')', '\uF0F7': ')', '\uF0F8': ')', '\uF0F9': ']', '\uF0FA': ']', '\uF0FB': ']',
     '': '(', '': '(', '': '(', '': '[', '': '[', '': '[',
     '': ')', '': ')', '': ')', '': ']', '': ']', '': ']'
   };
@@ -2311,8 +2600,8 @@ function collapseTallBracketStacks(items) {
   brItems.sort((a, b) => a.x - b.x || b.y - a.y);
   const clusters = [];
   for (const b of brItems) {
-    const last = clusters[clusters.length - 1];
-    if (last && last.mapped === b.mapped && Math.abs(last.x - b.x) <= 3.0 && Math.abs(last.minY - b.y) <= 40) {
+    const last = clusters.find(c => c.mapped === b.mapped && Math.abs(c.x - b.x) <= 3.0 && Math.abs(c.minY - b.y) <= 40);
+    if (last) {
       last.minY = Math.min(last.minY, b.y);
       last.maxY = Math.max(last.maxY, b.y);
       last.count++;
@@ -2322,12 +2611,17 @@ function collapseTallBracketStacks(items) {
   }
   for (const c of clusters) {
     const midY = (c.minY + c.maxY) / 2;
-    other.push({ str: c.mapped, rawStr: c.mapped, x: c.x, y: midY, w: c.w, h: 12, isTallBracket: (c.count >= 2 || c.isPuaBracket) });
+    other.push({ str: c.mapped, rawStr: c.mapped, x: c.x, y: midY, minY: c.minY, maxY: c.maxY, w: c.w, h: 12, isTallBracket: (c.count >= 2 || c.isPuaBracket) });
   }
-  return other;
+  // Drop '|' extender clusters that sit at the same X and inside the Y-span of a '(' / ')' / '[' / ']' tall bracket
+  const parenClusters = other.filter(o => o.isTallBracket && /^[()\[\]]$/.test(o.str));
+  return other.filter(o => {
+    if (o.str !== '|') return true;
+    return !parenClusters.some(pc => Math.abs(pc.x - o.x) <= 2.5 && o.minY >= pc.minY - 2 && o.maxY <= pc.maxY + 2);
+  });
 }
 
-function reconstructSpatialMath(items, radicals = [], midYOverride = null) {
+function reconstructSpatialMath(items, radicals = [], midYOverride = null, hBars = null) {
   if (!items || !items.length) return '';
   const split = splitItemsWithEmbeddedSubscripts(items);
   let clean = collapseTallBracketStacks(attachHatItems(split)).filter(it => (it.str || '').trim().length > 0);
@@ -2336,81 +2630,99 @@ function reconstructSpatialMath(items, radicals = [], midYOverride = null) {
   }
   if (!clean.length) return '';
 
-  // Estimate dominant baseline Y inside this expression box:
-  // Prefer explicit override (for stems), '=' operator, or '+ C' constant baseline (for integrals)
-  const eqItem = clean.find(it => (it.str || '').trim() === '=' || (it.str || '').trim() === '\uF03D');
-  const plusCItem = !eqItem ? clean.find(it => (it.str || '').trim() === 'C' && (it.h || 11) >= 9) : null;
-  const normalItems = clean.filter(it => (it.h || 11) >= 8.5 && (it.h || 11) <= 18 && !it.isTallBracket);
-  const ys = (normalItems.length ? normalItems : clean).map(it => it.y).sort((a, b) => a - b);
-  let midY = (midYOverride !== null) ? midYOverride : (eqItem ? eqItem.y : (plusCItem ? plusCItem.y : ys[Math.floor(ys.length / 2)]));
-  if (midYOverride === null && !eqItem && !plusCItem && ys.length >= 2 && (ys[ys.length - 1] - ys[0]) > 9.5) {
-    const avgMid = (ys[0] + ys[ys.length - 1]) / 2;
-    const hasNearAvg = ys.some(y => Math.abs(y - avgMid) <= 3.0);
-    if (!hasNearAvg) midY = avgMid;
-  }
-
-  // Check if there are clear upper (> midY + 2.0) and lower (< midY - 2.0) bands (stacked fraction)
-  const fracThresh = 2.0;
-  const upper = clean.filter(it => it.y > midY + fracThresh);
-  const lower = clean.filter(it => it.y < midY - fracThresh);
-  if (!upper.length || !lower.length) {
-    return linearizeBaselineItems(clean);
-  }
-
-  // Keep small subscripts immediately following 'log' (e.g. log_e) on baseline instead of fraction denominator
-  const logItems = clean.filter(it => /\blog$/i.test((it.str || '').trim()));
-  const logSubs = new Set();
-  for (const lg of logItems) {
-    const lgRight = lg.x + (lg.w || 15);
-    for (const it of clean) {
-      if (it !== lg && (it.h || 11) < 8.5 && it.x >= lgRight - 1 && it.x <= lgRight + 4 && it.y < lg.y && it.y >= lg.y - 6) {
-        logSubs.add(it);
-      }
-    }
-  }
-
-  // Group into X-intervals of stacked fractions where upper & lower overlap in X (never merge \int into a fraction)
-  const baseline = clean.filter(it => logSubs.has(it) || /[\uF0F2∫]/.test((it.str || '').trim()) || (it.y >= midY - fracThresh && it.y <= midY + fracThresh));
-  const fracItems = [...upper, ...lower].filter(it => !logSubs.has(it) && !/[\uF0F2∫]/.test((it.str || '').trim())).sort((a, b) => a.x - b.x);
-  const zones = [];
-  for (const it of fracItems) {
-    const x1 = it.x - 1, x2 = it.x + (it.w || 6) + 1;
-    const last = zones[zones.length - 1];
-    if (last && x1 <= last.x2 + 1.5) {
-      last.x1 = Math.min(last.x1, x1);
-      last.x2 = Math.max(last.x2, x2);
-      if (it.y > midY + fracThresh) last.up.push(it);
-      else last.down.push(it);
-    } else {
-      zones.push({ x1, x2, up: it.y > midY + fracThresh ? [it] : [], down: it.y < midY - fracThresh ? [it] : [] });
-    }
-  }
-
   const isProseCluster = (arr) => {
     const txt = arr.map(it => (it.str || '').trim()).join(' ').trim();
     if (!txt) return false;
     if (/[?:]|\.{3,}|:-|Rs\.|&/i.test(txt)) return true;
     const words = txt.match(/[A-Za-z]{3,}/g) || [];
     const nonMathWords = words.filter(w => !/^(sin|cos|tan|cot|sec|cosec|csc|arcsin|arccos|arctan|sinh|cosh|tanh|log|ln|exp|lim|max|min|det|adj|sqrt|frac|hat|vec|bar|cdot|times|alpha|beta|gamma|delta|theta|lambda|mu|pi|sigma|tau|omega|phi|psi|Delta|Omega|infty|int|rightleftharpoons|area|quadrilateral|OABC|of|the|and|volt|mWb|kW|Ns|Hz)$/i.test(w));
-    return nonMathWords.length >= 2 || nonMathWords.some(w => w.length >= 4);
+    return nonMathWords.length >= 2 || nonMathWords.some(w => w.length >= 5 && /[a-z]{3,}/.test(w));
   };
 
-  // Keep only true stacked zones (both up and down overlap horizontally, neither is prose, no baseline text inside)
-  const validZones = zones.filter(z => {
-    if (!z.up.length || !z.down.length) return false;
-    const upMinX = Math.min(...z.up.map(it => it.x));
-    const upMaxX = Math.max(...z.up.map(it => it.x + (it.w || 5)));
-    const dnMinX = Math.min(...z.down.map(it => it.x));
-    const dnMaxX = Math.max(...z.down.map(it => it.x + (it.w || 5)));
-    if (Math.min(upMaxX, dnMaxX) < Math.max(upMinX, dnMinX) - 1.5) return false;
-    if (isProseCluster(z.up) || isProseCluster(z.down)) return false;
-    const hasBaseInside = baseline.some(b => {
-      if (b.isTallBracket) return false;
-      const bx = b.x + (b.w || 4) / 2;
-      return bx >= z.x1 && bx <= z.x2 && (b.h || 11) >= 8.5;
+  let validZones = [];
+  if (Array.isArray(hBars)) {
+    // Evidence-based fraction detection using actual horizontal vinculum bars from PDF.js operator list
+    const minItemX = Math.min(...clean.map(it => it.x));
+    const maxItemX = Math.max(...clean.map(it => it.x + (it.w || 6)));
+    const minItemY = Math.min(...clean.map(it => it.y));
+    const maxItemY = Math.max(...clean.map(it => it.y + (it.h || 10)));
+    const isRadicalOverbar = (b) => (radicals || []).some(r =>
+      Math.abs(b.y - r.maxY) <= 2.5 && b.minX >= r.minX - 2 && b.maxX <= r.maxX + 2
+    );
+    const candBars = hBars
+      .filter(b => !isRadicalOverbar(b) && b.y >= minItemY - 2 && b.y <= maxItemY + 2 && b.maxX >= minItemX - 4 && b.minX <= maxItemX + 4)
+      .sort((a, b) => a.w - b.w);
+    const claimed = new Set();
+    for (const b of candBars) {
+      const x1 = b.minX - 2.5, x2 = b.maxX + 2.5;
+      const inBarX = (it) => {
+        const ix1 = it.x, ix2 = it.x + (it.w || 5);
+        const icx = (ix1 + ix2) / 2;
+        if (it.x > b.maxX - 0.5 && Math.abs(it.y - b.y) <= 4.5) return false;
+        return (icx >= x1 && icx <= x2) || (Math.min(ix2, x2) - Math.max(ix1, x1) > 1.5);
+      };
+      const eligible = clean.filter(it =>
+        !claimed.has(it) && !it.isTallBracket && !/[\uF0F2∫]/.test((it.str || '').trim()) && inBarX(it)
+      );
+      const up = eligible.filter(it => it.y > b.y + 0.5 && it.y <= b.y + 18);
+      const down = eligible.filter(it => it.y < b.y - 0.5 && it.y >= b.y - 18);
+      if (up.length > 0 && down.length > 0 && !isProseCluster(up) && !isProseCluster(down)) {
+        up.forEach(it => claimed.add(it));
+        down.forEach(it => claimed.add(it));
+        validZones.push({ x1: b.minX, x2: b.maxX, up, down });
+      }
+    }
+    validZones.sort((a, b) => a.x1 - b.x1);
+  } else {
+    // Fallback when vector bar list is not provided: never include tall brackets or integrals
+    const eqItem = clean.find(it => (it.str || '').trim() === '=' || (it.str || '').trim() === '\uF03D');
+    const plusCItem = !eqItem ? clean.find(it => (it.str || '').trim() === 'C' && (it.h || 11) >= 9) : null;
+    const normalItems = clean.filter(it => (it.h || 11) >= 8.5 && (it.h || 11) <= 18 && !it.isTallBracket);
+    const ys = (normalItems.length ? normalItems : clean).map(it => it.y).sort((a, b) => a - b);
+    let midY = (midYOverride !== null) ? midYOverride : (eqItem ? eqItem.y : (plusCItem ? plusCItem.y : ys[Math.floor(ys.length / 2)]));
+    if (midYOverride === null && !eqItem && !plusCItem && ys.length >= 2 && (ys[ys.length - 1] - ys[0]) > 9.5) {
+      const avgMid = (ys[0] + ys[ys.length - 1]) / 2;
+      const hasNearAvg = ys.some(y => Math.abs(y - avgMid) <= 3.0);
+      if (!hasNearAvg) midY = avgMid;
+    }
+    const fracThresh = 2.0;
+    const isFracCandidate = (it) => !it.isTallBracket && !/[\uF0F2∫]/.test((it.str || '').trim());
+    const upper = clean.filter(it => isFracCandidate(it) && it.y > midY + fracThresh);
+    const lower = clean.filter(it => isFracCandidate(it) && it.y < midY - fracThresh);
+    if (!upper.length || !lower.length) {
+      return linearizeBaselineItems(clean);
+    }
+    const baseline = clean.filter(it => !isFracCandidate(it) || (it.y >= midY - fracThresh && it.y <= midY + fracThresh));
+    const fracItems = [...upper, ...lower].sort((a, b) => a.x - b.x);
+    const zones = [];
+    for (const it of fracItems) {
+      const x1 = it.x - 1, x2 = it.x + (it.w || 6) + 1;
+      const last = zones[zones.length - 1];
+      if (last && x1 <= last.x2 + 1.5) {
+        last.x1 = Math.min(last.x1, x1);
+        last.x2 = Math.max(last.x2, x2);
+        if (it.y > midY + fracThresh) last.up.push(it);
+        else last.down.push(it);
+      } else {
+        zones.push({ x1, x2, up: it.y > midY + fracThresh ? [it] : [], down: it.y < midY - fracThresh ? [it] : [] });
+      }
+    }
+    validZones = zones.filter(z => {
+      if (!z.up.length || !z.down.length) return false;
+      const upMinX = Math.min(...z.up.map(it => it.x));
+      const upMaxX = Math.max(...z.up.map(it => it.x + (it.w || 5)));
+      const dnMinX = Math.min(...z.down.map(it => it.x));
+      const dnMaxX = Math.max(...z.down.map(it => it.x + (it.w || 5)));
+      if (Math.min(upMaxX, dnMaxX) < Math.max(upMinX, dnMinX) - 1.5) return false;
+      if (isProseCluster(z.up) || isProseCluster(z.down)) return false;
+      const hasBaseInside = baseline.some(b => {
+        if (b.isTallBracket) return false;
+        const bx = b.x + (b.w || 4) / 2;
+        return bx >= z.x1 && bx <= z.x2 && (b.h || 11) >= 8.5;
+      });
+      return !hasBaseInside;
     });
-    return !hasBaseInside;
-  });
+  }
 
   if (!validZones.length) {
     return linearizeBaselineItems(clean);
@@ -2485,9 +2797,65 @@ function extractMatchTableFromItems(stemItems, optItems) {
   };
 }
 
-function extractSpatialQuestionData(pageItems, yTop, yBottom, qNum, radicals = [], excludeDiagBox = null) {
-  const qItems = pageItems.filter(it => it.y <= yTop && it.y >= yBottom && (it.str || '').trim().length > 0);
+function extractSpatialQuestionData(pageItems, yTop, yBottom, qNum, radicals = [], excludeDiagBox = null, vecGeo = null) {
+  let qItems = pageItems.filter(it => it.y <= yTop && it.y >= yBottom && (it.str || '').trim().length > 0);
   if (!qItems.length) return null;
+
+  const hBars = (vecGeo && Array.isArray(vecGeo.hBars))
+    ? vecGeo.hBars.filter(b => b.y <= yTop + 4 && b.y >= yBottom - 4)
+    : null;
+  const vBars = (vecGeo && Array.isArray(vecGeo.vBars))
+    ? vecGeo.vBars.filter(vb => vb.y <= yTop + 4 && vb.y >= yBottom - 4 && vb.x > 65 && vb.x < 555)
+    : [];
+
+  // Inject vector vertical absolute-value bars (e.g. |BC|, |v_1|) that are not in getTextContent()
+  if (vBars.length) {
+    const baseTextItems = qItems.filter(it => !excludeDiagBox || !(
+      (it.x + (it.w || 4) / 2) >= excludeDiagBox.xMin - 2 &&
+      (it.x + (it.w || 4) / 2) <= excludeDiagBox.xMax + 2 &&
+      (it.y + (it.h || 8) / 2) >= excludeDiagBox.yBot - 2 &&
+      (it.y + (it.h || 8) / 2) <= excludeDiagBox.yTop + 2
+    ));
+    for (const vb of vBars) {
+      if (excludeDiagBox && vb.x >= excludeDiagBox.xMin - 2 && vb.x <= excludeDiagBox.xMax + 2 &&
+          vb.y >= excludeDiagBox.yBot - 2 && vb.y <= excludeDiagBox.yTop + 2) continue;
+      const alreadyHasBar = qItems.some(it => Math.abs(it.x - vb.x) <= 2.5 && /^[|\uF0E7\uF0EA\uF0F7\uF0FA]$/.test((it.str || '').trim()));
+      if (alreadyHasBar) continue;
+      const nearText = baseTextItems.some(it =>
+        Math.abs(vb.y - it.y) <= 6.5 && vb.x >= it.x - 10 && vb.x <= it.x + (it.w || 6) + 10
+      );
+      if (nearText) {
+        // If a multi-word text item spans across this vertical bar (e.g. "ABC if BC" spanning x=111.8..169.2 across bar x=152), split it at whitespace
+        for (let qi = 0; qi < qItems.length; qi++) {
+          const it = qItems[qi];
+          const iw = it.w || (it.str.length * 5);
+          if (Math.abs(vb.y - it.y) <= 6.5 && vb.x > it.x + 2 && vb.x < it.x + iw - 2 && /\s/.test(it.str)) {
+            const s = it.str;
+            const relPos = ((vb.x - it.x) / iw) * s.length;
+            let bestSp = -1, bestDist = 999;
+            for (let si = 0; si < s.length; si++) {
+              if (/\s/.test(s[si]) && Math.abs(si - relPos) < bestDist) {
+                bestDist = Math.abs(si - relPos);
+                bestSp = si;
+              }
+            }
+            if (bestSp > 0 && bestSp < s.length - 1) {
+              const p1 = s.slice(0, bestSp).trim();
+              const p2 = s.slice(bestSp + 1).trim();
+              if (p1 && p2) {
+                const w1 = (bestSp / s.length) * iw;
+                const x2 = it.x + ((bestSp + 1) / s.length) * iw;
+                const w2 = Math.max(2, iw - (x2 - it.x));
+                qItems.splice(qi, 1, { ...it, str: p1, w: w1 }, { ...it, str: p2, x: x2, w: w2 });
+                break;
+              }
+            }
+          }
+        }
+        qItems.push({ str: '|', rawStr: '|', x: vb.x, y: vb.y, w: 2, h: 12, isVectorAbsBar: true });
+      }
+    }
+  }
 
   // Find option markers across 1)/2)/3)/4), (1)..(4), 1..4., a)/b)/c)/d), (a)..(d), a:/b:/c:/d:, A)/B)/C)/D)
   // First split any single PDF item that packs multiple inline markers (e.g. "a: Gestures b: Touch c: Motion d: Videos")
@@ -2506,7 +2874,18 @@ function extractSpatialQuestionData(pageItems, yTop, yBottom, qNum, radicals = [
         }
       }
     } else {
-      expandedItems.push(it);
+      // Also split leading closing-punctuation before a single option marker (e.g. ") 4) g(sin")
+      const leadPunc = s.match(/^([)\],;.]+\s+)((?:\([a-dA-D1-4]\)|[1-4]\)|[a-dA-D][\)\:])\s+.*)$/);
+      if (leadPunc) {
+        const w = it.w || (s.length * 5);
+        const p1 = leadPunc[1].trim();
+        const p2 = leadPunc[2].trim();
+        const splitIdx = leadPunc[1].length;
+        if (p1) expandedItems.push({ ...it, str: p1, w: Math.max(2, (p1.length / s.length) * w) });
+        if (p2) expandedItems.push({ ...it, str: p2, x: it.x + (splitIdx / s.length) * w, w: Math.max(4, (p2.length / s.length) * w) });
+      } else {
+        expandedItems.push(it);
+      }
     }
   }
   const numMarkers = [];
@@ -2576,9 +2955,16 @@ function extractSpatialQuestionData(pageItems, yTop, yBottom, qNum, radicals = [
       (/\b(?:is|are|be|will|would|can|may|shall|then|equal|between|from|along|of|the|which|about|whose|where|if|at|in|on|to|by|for|with|and|or|as|that|this|given|find|moved|speed|formula|reason|assertion)\b/i.test(lnText) && lnText.length >= 8);
     ln.isStemProse = isStemProse;
     if (isStemProse) {
+      const stemHBars = (hBars || []).filter(b => b.y >= ln.y - 4.0 && b.y <= ln.y + 6.0);
+      const denomBelowY = stemHBars.length
+        ? qItems.filter(it =>
+            it.y > topRowY + 4.0 &&
+            stemHBars.some(b => it.y < b.y && it.y >= b.y - 14.0 && it.x >= b.minX - 3 && it.x <= b.maxX + 3)
+          ).map(it => it.y)
+        : [];
       const lowestSubY = Math.min(ln.y, ...qItems.filter(it =>
         it.y >= ln.y - 5.5 && it.y <= ln.y && it.y > topRowY + 3.5 && (it.h || 10) < 9.0
-      ).map(it => it.y));
+      ).map(it => it.y), ...denomBelowY);
       detectedStemFloor = Math.max(topRowY + 3.5, lowestSubY - 1.0);
       break;
     }
@@ -2592,12 +2978,12 @@ function extractSpatialQuestionData(pageItems, yTop, yBottom, qNum, radicals = [
   const optsText = ['', '', '', ''];
   for (let rIdx = 0; rIdx < rows.length; rIdx++) {
     const r = rows[rIdx];
-    const rowYTop = (rIdx === 0) ? Math.min(yTop, stemBottomY, topRowY + 13) : ((rows[rIdx - 1].y + r.y) / 2);
+    const rowYTop = (rIdx === 0) ? Math.min(yTop, stemBottomY) : ((rows[rIdx - 1].y + r.y) / 2);
     const rowYBot = (rIdx + 1 < rows.length) ? ((r.y + rows[rIdx + 1].y) / 2) : Math.max(yBottom + 0.5, r.y - 14);
     for (let cIdx = 0; cIdx < r.cols.length; cIdx++) {
       const m = r.cols[cIdx];
-      const xMin = m.x + m.w + 1;
-      const xMax = (cIdx + 1 < r.cols.length) ? (r.cols[cIdx + 1].x - 2) : 565;
+      const xMin = m.x + m.w + 2;
+      const xMax = (cIdx + 1 < r.cols.length) ? (r.cols[cIdx + 1].x - 3) : 565;
       optBoxes.push({ idx: m.idx, xMin, xMax, yBot: rowYBot, yTop: rowYTop });
       const cellItems = expandedItems.filter(it => {
         if (it.y > rowYTop || it.y < rowYBot) return false;
@@ -2613,7 +2999,8 @@ function extractSpatialQuestionData(pageItems, yTop, yBottom, qNum, radicals = [
         const cleanedStr = (Math.abs(it.x - m.x) <= 3) ? it.str.trim().replace(/^(?:\([A-Da-d1-4]\)|[A-Za-z]?[1-4][\)\.]|[A-Da-d][\)\.:])\s*/, '') : it.str.trim();
         return cleanedStr ? { ...it, str: cleanedStr } : null;
       }).filter(Boolean);
-      let cellText = reconstructSpatialMath(cellItems, radicals);
+      const cellHBars = hBars ? hBars.filter(b => b.y <= rowYTop + 2 && b.y >= rowYBot - 2 && b.maxX >= m.x - 2 && b.minX <= xMax + 2) : null;
+      let cellText = reconstructSpatialMath(cellItems, radicals, null, cellHBars);
       if (abcdItems.length >= 4 && cellText) {
         const vals = cellText.split(/\s+/).filter(Boolean);
         if (vals.length === 4) {
@@ -2665,7 +3052,8 @@ function extractSpatialQuestionData(pageItems, yTop, yBottom, qNum, radicals = [
       stemText = bands.map(b => {
         const hasIntegralOrStack = b.items.some(it => /[\uF0F2∫]/.test(it.str || '') || b.items.some(it2 => Math.abs(it2.y - b.baseY) > 6.5));
         if (hasIntegralOrStack) {
-          return reconstructSpatialMath(b.items, radicals, b.baseY);
+          const bandHBars = hBars ? hBars.filter(hb => hb.y <= b.baseY + 20 && hb.y >= b.baseY - 20) : null;
+          return reconstructSpatialMath(b.items, radicals, b.baseY, bandHBars);
         }
         return linearizeBaselineItems(b.items);
       }).join(' ');
@@ -2682,11 +3070,74 @@ function extractSpatialQuestionData(pageItems, yTop, yBottom, qNum, radicals = [
     stemText = wrapInlineLatexCommands(normalizePdfMathGlyphs(stemText, ''));
   }
 
+  // Detect any single uncertain fraction expression (e.g. prose_in_fraction) for expression-level IMAGE fallback
+  let uncertainExpr = null;
+  if (!matchTable && Array.isArray(hBars) && hBars.length && rawStemItems.length) {
+    for (const hb of hBars) {
+      const x1 = hb.minX - 2.5, x2 = hb.maxX + 2.5;
+      const inX = (it) => {
+        const ix1 = it.x, ix2 = it.x + (it.w || 5), icx = (ix1 + ix2) / 2;
+        return (icx >= x1 && icx <= x2) || (Math.min(ix2, x2) - Math.max(ix1, x1) > 1.5);
+      };
+      const up = stemItems.filter(it => !it.isTallBracket && inX(it) && it.y > hb.y + 0.5 && it.y <= hb.y + 18);
+      const down = stemItems.filter(it => !it.isTallBracket && inX(it) && it.y < hb.y - 0.5 && it.y >= hb.y - 18);
+      if (up.length > 0 && down.length > 0) {
+        const isProseText = (arr) => {
+          const t = arr.map(i => (i.str || '').trim()).join(' ').trim();
+          const ws = (t.match(/[A-Za-z]{3,}/g) || []).filter(w => !/^(sin|cos|tan|cot|sec|cosec|csc|log|ln|exp|lim|max|min|det|adj|sqrt|frac)$/i.test(w));
+          return ws.length >= 2;
+        };
+        if (isProseText(up) || isProseText(down)) {
+          const exprSet = new Set([...up, ...down]);
+          const exprArr = [...exprSet];
+          const pdfBox = {
+            xMin: Math.min(hb.minX, ...exprArr.map(i => i.x)),
+            xMax: Math.max(hb.maxX, ...exprArr.map(i => i.x + (i.w || 5))),
+            yBot: Math.min(...exprArr.map(i => i.y)) - 2,
+            yTop: Math.max(...exprArr.map(i => i.y + (i.h || 11))) + 2
+          };
+          const remStem = stemItems.filter(it => !exprSet.has(it));
+          const beforeArr = remStem.filter(it => it.y > hb.y + 12 || (Math.abs(it.y - hb.y) <= 12 && it.x < pdfBox.xMin));
+          const afterArr = remStem.filter(it => it.y < hb.y - 12 || (Math.abs(it.y - hb.y) <= 12 && it.x > pdfBox.xMax));
+          const joinLines = (arr) => {
+            const ls = [];
+            [...arr].sort((a, b) => b.y - a.y || a.x - b.x).forEach(it => {
+              let ln = ls.find(l => Math.abs(l.y - it.y) <= 5.5);
+              if (!ln) { ln = { y: it.y, items: [] }; ls.push(ln); }
+              ln.items.push(it);
+            });
+            return ls.map(l => linearizeBaselineItems(l.items)).join(' ').replace(new RegExp('^' + qNum + '\\.\\.*\\s*'), '').trim();
+          };
+          const beforeText = wrapInlineLatexCommands(normalizePdfMathGlyphs(joinLines(beforeArr), ''));
+          const afterText = wrapInlineLatexCommands(normalizePdfMathGlyphs(joinLines(afterArr), ''));
+          uncertainExpr = { pdfBox, beforeText, afterText };
+          break;
+        }
+      }
+    }
+  }
+
+  let stemBox = null;
+  if (rawStemItems.length > 0) {
+    const minSX = Math.min(...rawStemItems.map(it => it.x));
+    const maxSX = Math.max(...rawStemItems.map(it => it.x + (it.w || (it.str || '').length * 5)));
+    const minSY = Math.min(...rawStemItems.map(it => it.y));
+    const maxSY = Math.max(...rawStemItems.map(it => it.y + (it.h || 11)));
+    stemBox = {
+      xMin: Math.max(46, minSX - 2),
+      xMax: Math.min(558, maxSX + 4),
+      yBot: Math.max(stemBottomY + 0.5, minSY - 4),
+      yTop: Math.min(yTop + 4, maxSY + 3)
+    };
+  }
+
   return {
     stemText,
     opts: optsText,
     tableBlock: matchTable ? matchTable.tableBlock : null,
     optBoxes,
+    stemBox,
+    uncertainExpr,
     stemBottomY
   };
 }
@@ -2957,19 +3408,213 @@ function extractDiagramOnlyFromQuestionRegion(pageItems, pageCanvas, viewport, s
   };
 }
 
-async function parsePdfDocument(arrayBuffer) {
+function shouldRunOcrForPage(pageCharCount, hasImageXObject, hasGraphics) {
+  if (pageCharCount >= 120) return false;
+  return !!(hasImageXObject || hasGraphics || pageCharCount < 40);
+}
+
+function buildLinesFromSpatialItems(colItems) {
+  const linesOut = [];
+  const sortedCol = [...colItems].sort((a, b) => {
+    if (Math.abs(b.y - a.y) > 4.5) return b.y - a.y;
+    return a.x - b.x;
+  });
+  let curLineItems = [];
+  let curLineY = null;
+  const flushLine = () => {
+    if (!curLineItems.length) return;
+    curLineItems.sort((a, b) => a.x - b.x);
+    const heights = curLineItems.map(it => it.h).filter(h => h > 4);
+    const baseH = heights.length ? Math.max(...heights) : 10;
+    let lineText = '';
+    for (const it of curLineItems) {
+      const t = it.str;
+      if (!t) continue;
+      if (!it.fromOcr && it.h < baseH * 0.78 && t.trim().length > 0 && t.trim().length <= 8) {
+        if (it.y > curLineY + 2) { lineText += '^{' + t.trim() + '}'; continue; }
+        else if (it.y < curLineY - 2) { lineText += '_{' + t.trim() + '}'; continue; }
+      }
+      if (lineText.length > 0 && !lineText.endsWith(' ') && !t.startsWith(' ')) lineText += ' ';
+      lineText += t;
+    }
+    const cleaned = lineText.replace(/\s+/g, ' ').trim();
+    if (cleaned) linesOut.push({ text: cleaned, y: curLineY });
+  };
+  for (const it of sortedCol) {
+    if (curLineY !== null && Math.abs(it.y - curLineY) > 5.5) {
+      flushLine();
+      curLineItems = [it];
+      curLineY = it.y;
+    } else {
+      curLineItems.push(it);
+      if (curLineY === null) curLineY = it.y;
+    }
+  }
+  flushLine();
+  return linesOut;
+}
+
+function buildPdfPageEntries(pageNum, page, rawItems, vecGeo, radicals) {
+  let colSplitX = null;
+  for (let sx = 250; sx <= 340; sx += 10) {
+    const crossing = rawItems.filter(it => it.x < sx - 4 && (it.x + (it.w || 6)) > sx + 4 && (it.str || '').trim().length > 2);
+    if (crossing.length > 1) continue;
+    const leftQs = rawItems.filter(it => it.x < 110 && /^\d+\.(?:\s|$)/.test((it.str || '').trim())).length;
+    const rightQs = rawItems.filter(it => it.x >= sx - 5 && it.x <= sx + 70 && /^\d+\.(?:\s|$)/.test((it.str || '').trim())).length;
+    if (leftQs >= 2 && rightQs >= 2) {
+      colSplitX = sx;
+      break;
+    }
+  }
+  if (colSplitX !== null) {
+    const leftItems = rawItems.filter(it => (it.x + (it.w || 4) / 2) < colSplitX);
+    const rightItems = rawItems.filter(it => (it.x + (it.w || 4) / 2) >= colSplitX);
+    const leftLines = buildLinesFromSpatialItems(leftItems);
+    const rightLines = buildLinesFromSpatialItems(rightItems);
+    const textChunk = leftLines.map(l => l.text).join('\n') + '\n\n' + rightLines.map(l => l.text).join('\n') + '\n\n';
+    return {
+      textChunk,
+      entries: [
+        { pageNum, page, pageLines: leftLines, pageItems: leftItems, radicals, vecGeo, colXMax: colSplitX },
+        { pageNum, page, pageLines: rightLines, pageItems: rightItems, radicals, vecGeo, colXMin: colSplitX }
+      ]
+    };
+  }
+  const pageLines = buildLinesFromSpatialItems(rawItems);
+  return {
+    textChunk: pageLines.map(l => l.text).join('\n') + '\n\n',
+    entries: [{ pageNum, page, pageLines, pageItems: rawItems, radicals, vecGeo }]
+  };
+}
+
+function normalizeOcrRegionsToPdfItems(regions, viewport, scale) {
+  if (!Array.isArray(regions) || !regions.length || !viewport) return [];
+  const pdfHeight = viewport.height / scale;
+  const items = [];
+  for (const r of regions) {
+    if (!r || typeof r.text !== 'string' || !r.text.trim()) continue;
+    let bbox = Array.isArray(r.bbox) && r.bbox.length === 4 ? r.bbox : null;
+    if (!bbox && Array.isArray(r.polygon) && r.polygon.length >= 3) {
+      const xs = r.polygon.map(pt => Number(pt[0]) || 0);
+      const ys = r.polygon.map(pt => Number(pt[1]) || 0);
+      bbox = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+    }
+    if (!bbox) continue;
+    const x1 = Number(bbox[0]) || 0;
+    const y1 = Number(bbox[1]) || 0;
+    const x2 = Number(bbox[2]) || 0;
+    const y2 = Number(bbox[3]) || 0;
+    const x = x1 / scale;
+    const w = Math.max(1, (x2 - x1) / scale);
+    const h = Math.max(4, (y2 - y1) / scale);
+    const y = pdfHeight - (y2 / scale);
+    items.push({
+      str: r.text,
+      rawStr: r.text,
+      x,
+      y,
+      w,
+      h,
+      ocrConfidence: typeof r.confidence === 'number' ? r.confidence : 1.0,
+      ocrBbox: bbox,
+      ocrPolygon: r.polygon || null,
+      fromOcr: true
+    });
+  }
+  return items;
+}
+
+async function callLocalOcrPage(pageNum, imageBase64, options = {}) {
+  const endpoint = options.ocrEndpoint || 'admin.php?api=1';
+  const payload = {
+    action: 'ocr_pages',
+    pages: [{ page: pageNum, image_base64: imageBase64 }]
+  };
+  if (typeof window !== 'undefined' && window.swAdminPass) {
+    payload.adminPass = window.swAdminPass;
+  }
+  const fetcher = options.ocrFetcher || (typeof fetch === 'function' ? fetch.bind(window) : null);
+  if (!fetcher) {
+    return { ok: false, httpStatus: 503, unavailable: true, error: 'Fetch API unavailable for local OCR.' };
+  }
+  try {
+    const csrf = typeof swGetCsrfToken === 'function' ? await swGetCsrfToken() : '';
+    const headers = { 'Content-Type': 'application/json' };
+    if (csrf) headers['X-CSRF-Token'] = csrf;
+    const resp = await fetcher(endpoint, {
+      method: 'POST',
+      headers,
+      credentials: 'same-origin',
+      body: JSON.stringify(payload)
+    });
+    let data = null;
+    try { data = await resp.json(); } catch (e) { data = null; }
+    const status = resp.status || 0;
+    if (!resp.ok || !data || !data.success) {
+      const errMsg = (data && data.error) || `OCR request failed (HTTP ${status || 'network'})`;
+      const unavailable = status === 503 || status === 404 || (data && data.worker_available === false);
+      return {
+        ok: false,
+        httpStatus: status,
+        unavailable,
+        timedOut: status === 504 || !!(data && data.timed_out),
+        error: errMsg
+      };
+    }
+    const pageRes = Array.isArray(data.pages) ? data.pages.find(p => Number(p.page) === Number(pageNum)) || data.pages[0] : null;
+    if (!pageRes || !pageRes.ok) {
+      return {
+        ok: false,
+        httpStatus: status,
+        unavailable: false,
+        error: (pageRes && pageRes.error) || data.error || `OCR failed on page ${pageNum}.`
+      };
+    }
+    return {
+      ok: true,
+      httpStatus: status,
+      pageResult: pageRes,
+      elapsedMs: data.elapsed_ms || pageRes.elapsed_ms || null
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      httpStatus: 0,
+      unavailable: true,
+      error: (err && err.message) ? err.message : 'Local OCR endpoint unreachable.'
+    };
+  }
+}
+
+async function parsePdfDocument(arrayBuffer, options = {}) {
+  const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
+  const reportProgress = (msg) => { if (onProgress) { try { onProgress(msg); } catch (e) {} } };
   window.lastUploadedPdfArrayBuffer = arrayBuffer.slice(0);
   let fullText = '';
   let extractedImages = extractImagesFromPdf(arrayBuffer) || [];
-  const pageDataList = [];
+  let pageDataList = [];
   const diagramCroppedImages = {};
   const optionCroppedImages = {};
   const questionSourcePages = {};
   const spatialQuestionMap = {};
+  const questionPageMap = {};
+
+  const pageTelemetry = [];
+  const ocrSummary = {
+    triggeredPages: [],
+    succeededPages: [],
+    failedPages: [],
+    unavailable: false,
+    errors: []
+  };
 
   if (window.pdfjsLib) {
     try {
+      reportProgress('⏳ Detecting pages with PDF.js...');
       const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+      const pageRecords = [];
+      const ocrCandidates = [];
+
       for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
         const page = await pdf.getPage(pageNum);
         const textContent = await page.getTextContent();
@@ -2982,78 +3627,150 @@ async function parsePdfDocument(arrayBuffer) {
           const normStr = normalizePdfMathGlyphs(item.str, fontInfo.fontFamily || '');
           return { str: normStr, rawStr: item.str, x: itemX, y: itemY, w: item.width || 0, h: itemH };
         });
+        const pageCharCount = rawItems.reduce((acc, it) => acc + (it.str || '').replace(/\s+/g, '').length, 0);
 
-        // Sort top-to-bottom, then left-to-right, and group into coordinate lines
-        const sorted = [...rawItems].sort((a, b) => (Math.abs(b.y - a.y) > 4.5) ? (b.y - a.y) : (a.x - b.x));
-        const pageLines = [];
-        // Detect two-column layout (e.g. left col Q1-7, right col Q8-14) with a clear vertical gutter
-        const buildLinesFromItems = (colItems) => {
-          const linesOut = [];
-          const sortedCol = [...colItems].sort((a, b) => {
-            if (Math.abs(b.y - a.y) > 4.5) return b.y - a.y;
-            return a.x - b.x;
-          });
-          let curLineItems = [];
-          let curLineY = null;
-          const flushLine = () => {
-            if (!curLineItems.length) return;
-            curLineItems.sort((a, b) => a.x - b.x);
-            const heights = curLineItems.map(it => it.h).filter(h => h > 4);
-            const baseH = heights.length ? Math.max(...heights) : 10;
-            let lineText = '';
-            for (const it of curLineItems) {
-              const t = it.str;
-              if (!t) continue;
-              if (it.h < baseH * 0.78 && t.trim().length > 0 && t.trim().length <= 8) {
-                if (it.y > curLineY + 2) { lineText += '^{' + t.trim() + '}'; continue; }
-                else if (it.y < curLineY - 2) { lineText += '_{' + t.trim() + '}'; continue; }
-              }
-              if (lineText.length > 0 && !lineText.endsWith(' ') && !t.startsWith(' ')) lineText += ' ';
-              lineText += t;
+        let hasImageXObject = false;
+        let hasGraphicsOp = false;
+        try {
+          const ops = await page.getOperatorList();
+          let pathOps = 0;
+          for (let k = 0; k < ops.fnArray.length; k++) {
+            const fn = ops.fnArray[k];
+            if (fn === pdfjsLib.OPS.paintImageXObject || fn === pdfjsLib.OPS.paintInlineImageXObject) {
+              hasImageXObject = true;
+              hasGraphicsOp = true;
+              break;
             }
-            const cleaned = lineText.replace(/\s+/g, ' ').trim();
-            if (cleaned) linesOut.push({ text: cleaned, y: curLineY });
-          };
-          for (const it of sortedCol) {
-            if (curLineY !== null && Math.abs(it.y - curLineY) > 5.5) {
-              flushLine();
-              curLineItems = [it];
-              curLineY = it.y;
-            } else {
-              curLineItems.push(it);
-              if (curLineY === null) curLineY = it.y;
-            }
+            if (fn === pdfjsLib.OPS.constructPath) pathOps++;
           }
-          flushLine();
-          return linesOut;
+          if (pathOps > 12) hasGraphicsOp = true;
+        } catch (e) { hasGraphicsOp = true; }
+
+        const vecGeo = await extractVectorGeometryFromPage(page);
+        const radicals = vecGeo.radicals;
+        const hasVecGeo = !!((vecGeo.hBars && vecGeo.hBars.length) || (vecGeo.vBars && vecGeo.vBars.length) || (radicals && radicals.length));
+        const ptEntry = {
+          pageNum,
+          textLength: pageCharCount,
+          hasGraphics: hasGraphicsOp || hasVecGeo,
+          hasImageXObject,
+          ocrUsed: false,
+          ocrError: null
         };
+        pageTelemetry.push(ptEntry);
 
-        let colSplitX = null;
-        for (let sx = 250; sx <= 340; sx += 10) {
-          const crossing = rawItems.filter(it => it.x < sx - 4 && (it.x + (it.w || 6)) > sx + 4 && (it.str || '').trim().length > 2);
-          if (crossing.length > 1) continue;
-          const leftQs = rawItems.filter(it => it.x < 110 && /^\d+\.(?:\s|$)/.test((it.str || '').trim())).length;
-          const rightQs = rawItems.filter(it => it.x >= sx - 5 && it.x <= sx + 70 && /^\d+\.(?:\s|$)/.test((it.str || '').trim())).length;
-          if (leftQs >= 2 && rightQs >= 2) {
-            colSplitX = sx;
-            break;
+        const built = buildPdfPageEntries(pageNum, page, rawItems, vecGeo, radicals);
+        pageRecords.push({
+          pageNum,
+          page,
+          rawItems,
+          vecGeo,
+          radicals,
+          hasImageXObject,
+          textChunk: built.textChunk,
+          entries: built.entries
+        });
+
+        if (shouldRunOcrForPage(pageCharCount, hasImageXObject, ptEntry.hasGraphics)) {
+          ocrCandidates.push(pageNum);
+        }
+      }
+
+      const enableOcr = options.enableOcr !== false && (typeof options.ocrFetcher === 'function' || (typeof window !== 'undefined' && window.location && window.location.protocol !== 'file:'));
+      if (enableOcr && ocrCandidates.length > 0) {
+        ocrSummary.triggeredPages = [...ocrCandidates];
+        const ocrScale = options.ocrPageScale || 2.0;
+        let stopOcr = false;
+
+        for (let idx = 0; idx < ocrCandidates.length; idx++) {
+          const pNum = ocrCandidates[idx];
+          const rec = pageRecords.find(r => r.pageNum === pNum);
+          const pt = pageTelemetry.find(t => t.pageNum === pNum);
+          if (!rec) continue;
+
+          if (stopOcr) {
+            const skipMsg = 'Local OCR service unavailable; kept PDF.js extraction.';
+            if (pt) pt.ocrError = skipMsg;
+            ocrSummary.failedPages.push(pNum);
+            ocrSummary.errors.push({ page: pNum, error: skipMsg });
+            continue;
+          }
+
+          reportProgress(`⏳ Rendering page ${pNum} for OCR (${idx + 1} of ${ocrCandidates.length})...`);
+          await new Promise(r => setTimeout(r, 0));
+
+          let dataUrl = '';
+          let viewport = null;
+          try {
+            viewport = rec.page.getViewport({ scale: ocrScale });
+            const canvas = document.createElement('canvas');
+            canvas.width = viewport.width;
+            canvas.height = viewport.height;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            await rec.page.render({ canvasContext: ctx, viewport }).promise;
+            dataUrl = canvas.toDataURL('image/png');
+          } catch (renderErr) {
+            const rMsg = `Failed to render page ${pNum} for OCR: ${renderErr && renderErr.message ? renderErr.message : renderErr}`;
+            if (pt) pt.ocrError = rMsg;
+            ocrSummary.failedPages.push(pNum);
+            ocrSummary.errors.push({ page: pNum, error: rMsg });
+            continue;
+          }
+
+          reportProgress(`⏳ OCR processing page ${idx + 1} of ${ocrCandidates.length} (PDF page ${pNum})...`);
+          await new Promise(r => setTimeout(r, 0));
+
+          const ocrRes = await callLocalOcrPage(pNum, dataUrl, options);
+          if (!ocrRes.ok) {
+            if (pt) pt.ocrError = ocrRes.error;
+            ocrSummary.failedPages.push(pNum);
+            ocrSummary.errors.push({ page: pNum, httpStatus: ocrRes.httpStatus, error: ocrRes.error });
+            if (ocrRes.unavailable) {
+              ocrSummary.unavailable = true;
+              stopOcr = true;
+            }
+            continue;
+          }
+
+          const regions = Array.isArray(ocrRes.pageResult.regions) ? ocrRes.pageResult.regions : [];
+          const ocrItems = normalizeOcrRegionsToPdfItems(regions, viewport, ocrScale);
+          const ocrCharCount = ocrItems.reduce((acc, it) => acc + (it.str || '').replace(/\s+/g, '').length, 0);
+          if (ocrItems.length > 0 && ocrCharCount > (pt ? pt.textLength : 0)) {
+            const confs = ocrItems.map(it => it.ocrConfidence);
+            const minConf = Math.min(...confs);
+            const avgConf = confs.reduce((a, b) => a + b, 0) / confs.length;
+            const lowConfCount = confs.filter(c => c < 0.85).length;
+
+            const ocrBuilt = buildPdfPageEntries(pNum, rec.page, ocrItems, rec.vecGeo, rec.radicals);
+            rec.rawItems = ocrItems;
+            rec.textChunk = ocrBuilt.textChunk;
+            rec.entries = ocrBuilt.entries.map(e => ({ ...e, fromOcr: true }));
+
+            if (pt) {
+              pt.ocrUsed = true;
+              pt.pdfJsTextLength = pt.textLength;
+              pt.textLength = ocrCharCount;
+              pt.ocrLineCount = ocrItems.length;
+              pt.ocrMinConfidence = Number(minConf.toFixed(4));
+              pt.ocrAvgConfidence = Number(avgConf.toFixed(4));
+              pt.ocrLowConfidenceCount = lowConfCount;
+            }
+            ocrSummary.succeededPages.push(pNum);
+          } else {
+            const emptyMsg = `OCR returned insufficient text on page ${pNum}; kept PDF.js extraction.`;
+            if (pt) pt.ocrError = emptyMsg;
+            ocrSummary.failedPages.push(pNum);
+            ocrSummary.errors.push({ page: pNum, error: emptyMsg });
           }
         }
+        reportProgress('⏳ Combining extraction results...');
+      }
 
-        const radicals = await extractVectorRadicalsFromPage(page);
-        if (colSplitX !== null) {
-          const leftItems = rawItems.filter(it => (it.x + (it.w || 4) / 2) < colSplitX);
-          const rightItems = rawItems.filter(it => (it.x + (it.w || 4) / 2) >= colSplitX);
-          const leftLines = buildLinesFromItems(leftItems);
-          const rightLines = buildLinesFromItems(rightItems);
-          fullText += leftLines.map(l => l.text).join('\n') + '\n\n' + rightLines.map(l => l.text).join('\n') + '\n\n';
-          pageDataList.push({ pageNum, page, pageLines: leftLines, pageItems: leftItems, radicals, colXMax: colSplitX });
-          pageDataList.push({ pageNum, page, pageLines: rightLines, pageItems: rightItems, radicals, colXMin: colSplitX });
-        } else {
-          const pageLines = buildLinesFromItems(rawItems);
-          fullText += pageLines.map(l => l.text).join('\n') + '\n\n';
-          pageDataList.push({ pageNum, page, pageLines, pageItems: rawItems, radicals });
-        }
+      for (const rec of pageRecords) {
+        fullText += rec.textChunk;
+        pageDataList.push(...rec.entries);
       }
 
       // Coordinate-based diagram & graphical-option isolation (ONLY crops actual diagrams/structures, NOT full questions!)
@@ -3169,6 +3886,14 @@ async function parsePdfDocument(arrayBuffer) {
                 }
               }
             }
+            for (const r of (pInfo.radicals || [])) {
+              if (r.maxY > cur.y + 4 && r.minY <= cur.y + 4 && r.maxY <= ceilingY) {
+                const rCx = (r.minX + r.maxX) / 2;
+                if (baseXs.some(b => rCx >= b.x1 - 8 && rCx <= b.x2 + 8)) {
+                  topReach = Math.max(topReach, Math.min(ceilingY, r.maxY + 2));
+                }
+              }
+            }
             cur.topReachY = Math.min(ceilingY, topReach);
           }
         }
@@ -3188,29 +3913,40 @@ async function parsePdfDocument(arrayBuffer) {
             }
             cur.pdfTopY = pdfTopY;
             cur.pdfBottomY = pdfBottomY;
-            let sp = extractSpatialQuestionData(pInfo.pageItems, pdfTopY, pdfBottomY, cur.qNum, pInfo.radicals || []);
+            let sp = extractSpatialQuestionData(pInfo.pageItems, pdfTopY, pdfBottomY, cur.qNum, pInfo.radicals || [], null, pInfo.vecGeo || null);
             if (!sp && idx === anchors.length - 1 && (!pInfo.stopY || pInfo.stopY < 42) && (pIdx + 1 < pageDataList.length)) {
               const nextP = pageDataList[pIdx + 1];
               const nextStop = (nextP.anchors && nextP.anchors.length) ? (nextP.anchors[0].topReachY + 0.5) : 42;
               const contItems = nextP.pageItems.filter(it => it.y > nextStop && !/^(?:KEYS|Answer\s*Key|SR\s+MATHS|SR\s+PHYSICS|SR\s+CHEMISTRY)/i.test((it.str || '').trim())).map(it => ({ ...it, y: it.y - 900 }));
               const contRadicals = (nextP.radicals || []).filter(r => r.minY > nextStop).map(r => ({ ...r, minY: r.minY - 900, maxY: r.maxY - 900 }));
+              const shiftGeo = (g, yMin, yMax, offset) => ({
+                radicals: (g && g.radicals || []).filter(r => r.maxY <= yMax && r.minY >= yMin).map(r => ({ ...r, minY: r.minY + offset, maxY: r.maxY + offset })),
+                hBars: (g && g.hBars || []).filter(b => b.y <= yMax && b.y >= yMin).map(b => ({ ...b, y: b.y + offset })),
+                vBars: (g && g.vBars || []).filter(v => v.y <= yMax && v.y >= yMin).map(v => ({ ...v, minY: v.minY + offset, maxY: v.maxY + offset, y: v.y + offset }))
+              });
               if (contItems.length) {
                 const curItems = pInfo.pageItems.filter(it => it.y <= pdfTopY && it.y >= pdfBottomY);
                 const curRadicals = (pInfo.radicals || []).filter(r => r.maxY <= pdfTopY && r.minY >= pdfBottomY);
-                sp = extractSpatialQuestionData([...curItems, ...contItems], pdfTopY, -900, cur.qNum, [...curRadicals, ...contRadicals]);
+                const g1 = shiftGeo(pInfo.vecGeo, pdfBottomY, pdfTopY, 0);
+                const g2 = shiftGeo(nextP.vecGeo, nextStop, 9999, -900);
+                const crossGeo = { radicals: [...g1.radicals, ...g2.radicals], hBars: [...g1.hBars, ...g2.hBars], vBars: [...g1.vBars, ...g2.vBars] };
+                sp = extractSpatialQuestionData([...curItems, ...contItems], pdfTopY, -900, cur.qNum, [...curRadicals, ...contRadicals], null, crossGeo);
                 cur.crossPageItems = [...curItems, ...contItems];
                 cur.crossPageRadicals = [...curRadicals, ...contRadicals];
+                cur.crossPageVecGeo = crossGeo;
               }
             }
             if (sp) {
               cur.spatial = sp;
               spatialQuestionMap[cur.qNum] = sp;
+              questionPageMap[cur.qNum] = pInfo.page;
             }
           }
         }
 
         for (let pIdx = 0; pIdx < pageDataList.length; pIdx++) {
           const pInfo = pageDataList[pIdx];
+          if (pInfo.fromOcr) continue;
           const anchors = pInfo.anchors;
           if (!anchors || anchors.length === 0) continue;
 
@@ -3231,6 +3967,8 @@ async function parsePdfDocument(arrayBuffer) {
           } catch (e) { hasGraphicsOnPage = true; }
 
           if (!hasGraphicsOnPage) continue;
+          const ptG = pageTelemetry.find(t => t.pageNum === pInfo.pageNum);
+          if (ptG) ptG.hasGraphics = true;
           const { canvas, viewport } = await getRenderedPage(pInfo);
 
           for (let idx = 0; idx < anchors.length; idx++) {
@@ -3255,8 +3993,8 @@ async function parsePdfDocument(arrayBuffer) {
               // Re-extract spatial stem excluding diagram-interior text labels (e.g. Q33 X grid, Q37 circuit labels)
               if (diagBox && cur.spatial) {
                 const spClean = cur.crossPageItems
-                  ? extractSpatialQuestionData(cur.crossPageItems, pdfTopY, -900, cur.qNum, cur.crossPageRadicals || [], diagBox)
-                  : extractSpatialQuestionData(pInfo.pageItems, pdfTopY, pdfBottomY, cur.qNum, pInfo.radicals || [], diagBox);
+                  ? extractSpatialQuestionData(cur.crossPageItems, pdfTopY, -900, cur.qNum, cur.crossPageRadicals || [], diagBox, cur.crossPageVecGeo || null)
+                  : extractSpatialQuestionData(pInfo.pageItems, pdfTopY, pdfBottomY, cur.qNum, pInfo.radicals || [], diagBox, pInfo.vecGeo || null);
                 if (spClean && spClean.stemText) {
                   cur.spatial = spClean;
                   spatialQuestionMap[cur.qNum] = spClean;
@@ -3292,7 +4030,24 @@ async function parsePdfDocument(arrayBuffer) {
   }
 
   const questions = parseQuestionsFromTextAndImages(fullText, extractedImages, diagramCroppedImages, optionCroppedImages, questionSourcePages, spatialQuestionMap);
-  return { text: fullText, images: extractedImages, questions: questions, diagnosticReport: generateExtractionDiagnosticReport(questions) };
+  let uncertaintyReport = evaluateExtractionUncertainty(questions, pageTelemetry);
+  await applyAutomaticVisualFallback(questions, spatialQuestionMap, questionPageMap);
+  uncertaintyReport = evaluateExtractionUncertainty(questions, pageTelemetry);
+  window.lastPageTelemetry = pageTelemetry;
+  window.lastOcrSummary = ocrSummary;
+  const ocrPartial = ocrSummary.triggeredPages.length > 0 && ocrSummary.failedPages.length > 0;
+  reportProgress(ocrPartial
+    ? `⚠️ Extraction partially completed (${ocrSummary.succeededPages.length} OCR page(s) succeeded, ${ocrSummary.failedPages.length} fell back to PDF.js).`
+    : '✓ Extraction completed.');
+  return {
+    text: fullText,
+    images: extractedImages,
+    questions: questions,
+    pageTelemetry,
+    ocrSummary,
+    uncertaintyReport,
+    diagnosticReport: generateExtractionDiagnosticReport(questions, pageTelemetry)
+  };
 }
 
 function parseQuestionsFromTextAndImages(text, extractedImages = [], diagramCroppedImages = {}, optionCroppedImages = {}, questionSourcePages = {}, spatialQuestionMap = {}) {
@@ -3682,8 +4437,318 @@ function validateKatexString(str) {
   return errs;
 }
 
-function generateExtractionDiagnosticReport(questions) {
-  return (questions || []).map(q => {
+async function applyAutomaticVisualFallback(questions, spatialQuestionMap, questionPageMap) {
+  if (!Array.isArray(questions) || !questions.length || !window.pdfjsLib) return;
+  const fallbackScale = 2.0;
+  const renderCache2x = {};
+  const getPage2x = async (page) => {
+    const pNum = page.pageNumber;
+    if (renderCache2x[pNum]) return renderCache2x[pNum];
+    const viewport = page.getViewport({ scale: fallbackScale });
+    const canvas = document.createElement('canvas');
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    renderCache2x[pNum] = { canvas, viewport };
+    return renderCache2x[pNum];
+  };
+
+  for (const q of questions) {
+    if (!q || !q.uncertainty || !q.uncertainty.needsVisualFallback) continue;
+    const sp = spatialQuestionMap && spatialQuestionMap[q.num];
+    const page = questionPageMap && questionPageMap[q.num];
+    if (!sp || !page) continue;
+
+    const critSignals = q.uncertainty.signals.filter(s => s.severity === 'CRITICAL');
+    const needStemCrop = critSignals.some(s => s.target === 'stem' || s.target === 'diagram');
+    const needOptIdxs = [1, 2, 3, 4].filter(k =>
+      critSignals.some(s => s.target === 'option_' + k || s.target === 'options')
+    );
+    if (!needStemCrop && needOptIdxs.length === 0) continue;
+
+    try {
+      const { canvas, viewport } = await getPage2x(page);
+      let updated = false;
+      if (needStemCrop && sp.uncertainExpr && sp.uncertainExpr.pdfBox && !q.visualFallbackStem && !q.visualFallbackBlocks) {
+        const exprCrop = cropPdfRegionFromCanvas(canvas, viewport, fallbackScale, sp.uncertainExpr.pdfBox, 'expression');
+        if (exprCrop && exprCrop.dataUrl) {
+          const vBlocks = [];
+          const mkTextBlock = (txt) => /\$\$[\s\S]+?\$\$|\$[^$]+?\$|\\ce\{/.test(txt)
+            ? { type: /\\ce\{/.test(txt) ? 'CHEMISTRY' : 'MATH', value: txt }
+            : { type: 'TEXT', value: txt };
+          if (sp.uncertainExpr.beforeText) vBlocks.push(mkTextBlock(sp.uncertainExpr.beforeText));
+          vBlocks.push({ type: 'IMAGE', value: exprCrop.dataUrl });
+          if (sp.uncertainExpr.afterText) vBlocks.push(mkTextBlock(sp.uncertainExpr.afterText));
+          q.visualFallbackBlocks = vBlocks;
+          q.visualFallbackApplied = true;
+          q.review_status = 'needs_review';
+          updated = true;
+        }
+      } else if (needStemCrop && sp.stemBox && !q.visualFallbackStem && !q.visualFallbackBlocks) {
+        const stemCrop = cropPdfRegionFromCanvas(canvas, viewport, fallbackScale, sp.stemBox, 'stem');
+        if (stemCrop && stemCrop.dataUrl) {
+          q.visualFallbackStem = stemCrop.dataUrl;
+          q.visualFallbackApplied = true;
+          q.review_status = 'needs_review';
+          updated = true;
+        }
+      }
+      if (needOptIdxs.length > 0 && Array.isArray(sp.optBoxes)) {
+        for (const k of needOptIdxs) {
+          const ob = sp.optBoxes.find(b => b.idx === k);
+          if (!ob) continue;
+          const optCrop = cropPdfRegionFromCanvas(canvas, viewport, fallbackScale, ob, 'option');
+          if (optCrop && optCrop.dataUrl) {
+            if (!Array.isArray(q.optionImages)) q.optionImages = ['', '', '', ''];
+            q.optionImages[k - 1] = optCrop.dataUrl;
+            if (!Array.isArray(q.opts)) q.opts = ['Option 1', 'Option 2', 'Option 3', 'Option 4'];
+            q.opts[k - 1] = 'Option ' + k;
+            q.visualFallbackApplied = true;
+            q.review_status = 'needs_review';
+            updated = true;
+          }
+        }
+      }
+      if (updated) buildStructuredQuestion(q);
+    } catch (e) {
+      console.warn('Visual fallback crop warning for Q' + q.num + ':', e);
+    }
+  }
+}
+
+function evaluateQuestionUncertainty(q, context) {
+  const ctx = context || {};
+  const signals = [];
+  const addSig = (code, severity, message, target) => {
+    signals.push({ code, severity, message, target: target || 'question' });
+  };
+
+  const stem = (q && q.q ? String(q.q) : '').trim();
+  const opts = Array.isArray(q && q.opts) ? q.opts : [];
+  const hasOptImgs = Array.isArray(q && q.optionImages) && q.optionImages.length === 4;
+
+  // 1 & 2. KaTeX syntax errors & unbalanced math delimiters
+  const checkKatexAndMath = (str, tgt) => {
+    if (!str) return;
+    const errs = validateKatexString(str);
+    for (const e of errs) {
+      if (e === 'unbalanced_$') {
+        addSig('unbalanced_math_delimiter', 'CRITICAL', 'Unbalanced $ math delimiter', tgt);
+      } else if (e === 'raw_latex_outside_delimiters') {
+        addSig('raw_latex_outside_delimiters', 'CRITICAL', 'Raw LaTeX command outside $...$', tgt);
+      } else {
+        addSig('katex_syntax_error', 'CRITICAL', e, tgt);
+      }
+    }
+    // 3. Unmatched mathematical braces/brackets inside $...$ blocks
+    const mathSegs = [...str.matchAll(/\$([^$]+)\$/g)];
+    for (const m of mathSegs) {
+      const expr = m[1];
+      let braceBal = 0;
+      let parenBal = 0;
+      let sqBal = 0;
+      for (let i = 0; i < expr.length; i++) {
+        const ch = expr[i];
+        if (ch === '\\') { i++; continue; }
+        if (ch === '{') braceBal++;
+        else if (ch === '}') braceBal--;
+        else if (ch === '(') parenBal++;
+        else if (ch === ')') parenBal--;
+        else if (ch === '[') sqBal++;
+        else if (ch === ']') sqBal--;
+        if (braceBal < 0) break;
+      }
+      if (braceBal !== 0) {
+        addSig('unmatched_latex_braces', 'CRITICAL', 'Unmatched { } braces inside math expression', tgt);
+      }
+      if (parenBal !== 0 || sqBal !== 0) {
+        addSig('unmatched_math_brackets', 'WARNING', 'Unmatched ( ) or [ ] brackets inside math expression', tgt);
+      }
+    }
+    // 4. Orphaned superscripts and subscripts
+    if (/\{\}\s*[\^_]\{/.test(str) || /(?:^|\s)[\^_]\{[^}]*\}/.test(str)) {
+      addSig('orphaned_script', 'CRITICAL', 'Orphaned superscript or subscript without base symbol', tgt);
+    }
+    // 5. Suspicious fraction expressions with missing numerator or denominator
+    if (/\\frac\s*\{\s*\}|\\frac\s*\{[^}]*\}\s*\{\s*\}/.test(str) || /\\frac(?![\s{])/.test(str)) {
+      addSig('incomplete_fraction', 'CRITICAL', 'Fraction missing numerator or denominator', tgt);
+    }
+    if (/\\frac\{[^}]*[a-z]{4,}\s+[a-z]{2,}/i.test(str)) {
+      addSig('prose_in_fraction', 'CRITICAL', 'Prose text grouped inside \\frac{...}', tgt);
+    }
+    // 6. Unmapped PUA or replacement characters
+    if (/[\uE000-\uF8FF\uFFFD]/.test(str)) {
+      addSig('unmapped_pua_glyph', 'CRITICAL', 'Unmapped PDF Private Use Area or replacement character', tgt);
+    }
+  };
+
+  if (!(q && (q.visualFallbackStem || (Array.isArray(q.visualFallbackBlocks) && q.visualFallbackBlocks.length)))) {
+    checkKatexAndMath(stem, 'stem');
+  }
+  opts.forEach((o, idx) => {
+    const hasOptImg = Array.isArray(q && q.optionImages) && !!q.optionImages[idx];
+    if (!hasOptImg) checkKatexAndMath(String(o || ''), 'option_' + (idx + 1));
+  });
+
+  // 7. Missing question text
+  const isDummyFallback = /^Question\s+\d+\s*:\s*Refer to the examination diagram/i.test(stem);
+  if (!stem || /^Question\s+\d+\s*:?\s*$/i.test(stem)) {
+    addSig('missing_question_text', 'CRITICAL', 'Missing question statement text', 'stem');
+  } else if (isDummyFallback) {
+    addSig('scanned_page_fallback', 'WARNING', 'Question uses full-page scanned image fallback', 'stem');
+  }
+
+  // 8. Missing or incomplete answer options
+  if (q && q.type !== 'blank' && !hasOptImgs) {
+    if (opts.length < 2) {
+      addSig('missing_options', 'CRITICAL', `Only ${opts.length} option(s) extracted`, 'options');
+    } else if (opts.length < 4) {
+      const isTrueFalse = opts.length === 2 && /^(true|false)$/i.test((opts[0] || '').trim()) && /^(true|false)$/i.test((opts[1] || '').trim());
+      addSig(isTrueFalse ? 'true_false_2_options' : 'fewer_than_4_options', isTrueFalse ? 'INFO' : 'WARNING', `Extracted ${opts.length} options`, 'options');
+    }
+    opts.forEach((o, idx) => {
+      const hasOptImg = Array.isArray(q && q.optionImages) && !!q.optionImages[idx];
+      if (hasOptImg) return;
+      const ot = String(o || '').trim();
+      if (!ot || /^Option\s+(?:\([A-D]\)|[1-4A-D])$/i.test(ot)) {
+        addSig('placeholder_option', 'CRITICAL', `Option ${idx + 1} is empty or placeholder`, 'option_' + (idx + 1));
+      }
+    });
+  }
+
+  // 9. Duplicate or missing question numbers (document context)
+  if (ctx.duplicateNums && ctx.duplicateNums.has(q.num)) {
+    addSig('duplicate_question_number', 'WARNING', `Duplicate question number Q${q.num}`, 'question');
+  }
+  if (ctx.gapNeighbors && ctx.gapNeighbors.has(q.num)) {
+    addSig('adjacent_sequence_gap', 'INFO', `Sequence gap detected near Q${q.num}`, 'question');
+  }
+
+  // 10 & 11. Low text density / scanned page regions / OCR confidence
+  if (Array.isArray(q.sourcePages) && Array.isArray(ctx.pageTelemetry)) {
+    for (const pNum of q.sourcePages) {
+      const pt = ctx.pageTelemetry.find(t => t.pageNum === pNum);
+      if (!pt) continue;
+      if (pt.ocrError) {
+        addSig('ocr_page_failed', 'WARNING', `OCR fallback failed on page ${pNum}: ${pt.ocrError}`, 'page_' + pNum);
+      }
+      if (pt.ocrUsed) {
+        if ((typeof pt.ocrMinConfidence === 'number' && pt.ocrMinConfidence < 0.75) || (pt.ocrLowConfidenceCount || 0) > 0) {
+          addSig('ocr_low_confidence', 'CRITICAL', `OCR page ${pNum} has low-confidence regions (min ${pt.ocrMinConfidence}, ${pt.ocrLowConfidenceCount || 0} below 0.85)`, 'stem');
+        } else {
+          addSig('ocr_extracted_page', 'INFO', `Extracted via local PaddleOCR on page ${pNum} (avg conf ${pt.ocrAvgConfidence})`, 'page_' + pNum);
+        }
+      } else if (pt.textLength < 120) {
+        addSig('low_page_text_density', pt.hasGraphics ? 'WARNING' : 'INFO', `Source page ${pNum} has low text density (${pt.textLength} chars)`, 'page_' + pNum);
+      }
+    }
+  }
+
+  // 12. Question and option boundary inconsistencies
+  const stemNorm = stem.replace(/[^a-z0-9]/gi, '').toLowerCase();
+  if (stemNorm.length >= 12 && opts.some(o => {
+    const on = String(o || '').replace(/[^a-z0-9]/gi, '').toLowerCase();
+    return on.length >= 12 && (on.includes(stemNorm) || stemNorm.includes(on));
+  })) {
+    addSig('stem_option_overlap', 'CRITICAL', 'Option text overlaps question stem', 'options');
+  }
+  opts.forEach((o, idx) => {
+    const ot = String(o || '').trim();
+    if (/(?:^|\s)[1-4]\)\s+\S+.*\s+[2-4]\)\s+/.test(ot) || /\bAnswer\s*:\s*[a-d1-4]\)/i.test(ot)) {
+      addSig('option_boundary_leak', 'WARNING', `Option ${idx + 1} appears to contain merged options or inline answer`, 'option_' + (idx + 1));
+    } else if (ot.length > 160 && !/\\(?:frac|sqrt|int|begin)/.test(ot)) {
+      addSig('oversized_option', 'WARNING', `Option ${idx + 1} is unusually long (${ot.length} chars)`, 'option_' + (idx + 1));
+    }
+  });
+  if (/\b(as shown in figure|shown in the figure|following figure|given circuit|force time graph)\b/i.test(stem) && !q.image && !hasOptImgs) {
+    addSig('missing_referenced_diagram', 'CRITICAL', 'Stem references a figure/diagram that was not extracted', 'diagram');
+  }
+
+  const hasCritical = signals.some(s => s.severity === 'CRITICAL');
+  const hasWarning = signals.some(s => s.severity === 'WARNING');
+  const level = hasCritical ? 'CRITICAL' : (hasWarning ? 'WARNING' : (signals.length ? 'INFO' : 'NONE'));
+  const report = {
+    questionNumber: q.num,
+    level,
+    needsVisualFallback: hasCritical,
+    signals
+  };
+  q.uncertainty = report;
+  return report;
+}
+
+function evaluateExtractionUncertainty(questions, pageTelemetry = []) {
+  const qs = Array.isArray(questions) ? questions : [];
+  const seen = new Set();
+  const duplicateNums = new Set();
+  const nums = [];
+  qs.forEach(q => {
+    if (typeof q.num === 'number' && !isNaN(q.num)) {
+      nums.push(q.num);
+      if (seen.has(q.num)) duplicateNums.add(q.num);
+      seen.add(q.num);
+    }
+  });
+  const maxNum = nums.length ? Math.max(...nums) : 0;
+  const sequenceGaps = [];
+  const gapNeighbors = new Set();
+  for (let i = 1; i <= maxNum; i++) {
+    if (!seen.has(i)) {
+      sequenceGaps.push(i);
+      gapNeighbors.add(i - 1);
+      gapNeighbors.add(i + 1);
+    }
+  }
+  const lowDensityPages = (pageTelemetry || []).filter(p => p.textLength < 120).map(p => p.pageNum);
+  const scannedPages = (pageTelemetry || []).filter(p => p.textLength < 120 && p.hasGraphics).map(p => p.pageNum);
+
+  const perQuestion = qs.map(q => evaluateQuestionUncertainty(q, {
+    duplicateNums,
+    gapNeighbors,
+    pageTelemetry
+  }));
+
+  return {
+    totalQuestions: qs.length,
+    criticalCount: perQuestion.filter(r => r.level === 'CRITICAL').length,
+    warningCount: perQuestion.filter(r => r.level === 'WARNING').length,
+    infoCount: perQuestion.filter(r => r.level === 'INFO').length,
+    cleanCount: perQuestion.filter(r => r.level === 'NONE').length,
+    duplicateNumbers: [...duplicateNums],
+    sequenceGaps,
+    lowDensityPages,
+    scannedPages,
+    perQuestion
+  };
+}
+
+function validateExamForPublication(questions, pageTelemetry = []) {
+  const report = evaluateExtractionUncertainty(questions, pageTelemetry);
+  const criticalIssues = [];
+  (questions || []).forEach(q => {
+    const qNo = q.num || '?';
+    const unc = q.uncertainty || { level: 'NONE', signals: [] };
+    const critMsgs = unc.signals.filter(s => s.severity === 'CRITICAL').map(s => s.code);
+    if (critMsgs.length > 0) {
+      q.review_status = 'needs_review';
+      criticalIssues.push(`Q${qNo} (${critMsgs[0]})`);
+    } else if (q.review_status === 'needs_review') {
+      criticalIssues.push(`Q${qNo} (flagged for review)`);
+    }
+  });
+  return {
+    canPublish: criticalIssues.length === 0,
+    criticalIssues,
+    report
+  };
+}
+
+function generateExtractionDiagnosticReport(questions, pageTelemetry = []) {
+  const uncSummary = evaluateExtractionUncertainty(questions, pageTelemetry);
+  return (questions || []).map((q, idx) => {
     const opts = q.opts || [];
     const hasStem = !!(q.q && q.q.trim().length > 0);
     const has4Opts = opts.length >= 4 || (Array.isArray(q.optionImages) && q.optionImages.length === 4);
@@ -3697,6 +4762,7 @@ function generateExtractionDiagnosticReport(questions) {
     if (katexErrors.length > 0) q.review_status = 'needs_review';
     const diagCount = (q.image ? 1 : 0) + (Array.isArray(q.optionImages) ? q.optionImages.filter(Boolean).length : 0);
     const mode = q.optionImages ? 'TEXT+OPTION_IMAGES' : (q.image ? 'TEXT+INLINE_DIAGRAM' : (q.mathStatus === 'LATEX_KATEX' ? 'NATIVE_TEXT+KATEX' : 'NATIVE_TEXT'));
+    const unc = (uncSummary.perQuestion && uncSummary.perQuestion[idx]) || q.uncertainty || { level: 'NONE', needsVisualFallback: false, signals: [] };
     return {
       questionNumber: q.num,
       subject: q.topic || 'General',
@@ -3712,6 +4778,9 @@ function generateExtractionDiagnosticReport(questions) {
       renderingMode: mode,
       katexErrors: katexErrors.join('; ') || 'NONE',
       missingContent: missing.join('; ') || 'NONE',
+      uncertaintyLevel: unc.level,
+      needsVisualFallback: !!unc.needsVisualFallback,
+      uncertaintySignals: unc.signals.map(s => `${s.severity}:${s.code}`).join('; ') || 'NONE',
       validationStatus: missing.length === 0 ? (q.review_status === 'needs_review' ? 'NEEDS_REVIEW' : 'PASS') : 'INCOMPLETE'
     };
   });
@@ -3741,7 +4810,11 @@ function buildStructuredQuestion(q) {
   if (!q) return q;
   const blocks = [];
   const qText = (q.q || '').trim();
-  if (qText) {
+  if (Array.isArray(q.visualFallbackBlocks) && q.visualFallbackBlocks.length > 0) {
+    q.visualFallbackBlocks.forEach(b => blocks.push(b));
+  } else if (q.visualFallbackStem) {
+    blocks.push({ type: 'IMAGE', value: q.visualFallbackStem });
+  } else if (qText) {
     // Detect inline LaTeX ($...$ or $$...$$ or \ce{...}) vs plain text
     if (/\$\$[\s\S]+?\$\$|\$[^$]+?\$|\\ce\{/.test(qText)) {
       blocks.push({ type: /\\ce\{/.test(qText) ? 'CHEMISTRY' : 'MATH', value: qText });
@@ -3962,13 +5035,20 @@ async function handleCeFilePick(input) {
     const ext = file.name.split('.').pop().toLowerCase();
     if (ext === 'pdf') {
       const buffer = await file.arrayBuffer();
-      const res = await parsePdfDocument(buffer);
+      const res = await parsePdfDocument(buffer, {
+        onProgress: (msg) => { if (statusEl) { statusEl.style.color = '#2563eb'; statusEl.innerText = msg; } }
+      });
       window.tempCeQuestions = res.questions;
       window.tempCeImages = res.images;
       window.lastDiagnosticReport = res.diagnosticReport || [];
       document.getElementById('ceQuestionsText').value = formatQuestionsAsPipeText(res.questions);
-      statusEl.style.color = '#15803d';
-      statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} diagram(s) from '${file.name}'.`;
+      const ocrNote = res.ocrSummary && res.ocrSummary.triggeredPages.length
+        ? (res.ocrSummary.failedPages.length
+          ? ` (OCR partial: ${res.ocrSummary.succeededPages.length}/${res.ocrSummary.triggeredPages.length} scanned page(s); ${res.ocrSummary.failedPages.length} kept PDF.js)`
+          : ` (OCR: ${res.ocrSummary.succeededPages.length} scanned page(s))`)
+        : '';
+      statusEl.style.color = (res.ocrSummary && res.ocrSummary.failedPages.length) ? '#b45309' : '#15803d';
+      statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} diagram(s) from '${file.name}'${ocrNote}.`;
       renderExtractedImagesPreview(res.images, barEl, res.questions, 'ce');
     } else if (ext === 'xlsx' || ext === 'xls') {
       if (typeof XLSX !== 'undefined') {
@@ -4057,14 +5137,21 @@ async function handleQuestionFilePick(input){
     const ext = file.name.split('.').pop().toLowerCase();
     if (ext === 'pdf') {
       const buffer = await file.arrayBuffer();
-      const res = await parsePdfDocument(buffer);
+      const res = await parsePdfDocument(buffer, {
+        onProgress: (msg) => { if (statusEl) { statusEl.style.color = '#7c3aed'; statusEl.innerText = msg; } }
+      });
       window.tempImportQuestions = res.questions;
       window.tempImportImages = res.images;
       window.lastDiagnosticReport = res.diagnosticReport || [];
       document.getElementById('importQuestionsTextArea').value = formatQuestionsAsPipeText(res.questions);
       if (statusEl) {
-        statusEl.style.color = '#15803d';
-        statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} diagram(s) from '${file.name}'.`;
+        const ocrNote = res.ocrSummary && res.ocrSummary.triggeredPages.length
+          ? (res.ocrSummary.failedPages.length
+            ? ` (OCR partial: ${res.ocrSummary.succeededPages.length}/${res.ocrSummary.triggeredPages.length})`
+            : ` (OCR: ${res.ocrSummary.succeededPages.length} page(s))`)
+          : '';
+        statusEl.style.color = (res.ocrSummary && res.ocrSummary.failedPages.length) ? '#b45309' : '#15803d';
+        statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} diagram(s) from '${file.name}'${ocrNote}.`;
       }
       renderExtractedImagesPreview(res.images, barEl, res.questions, 'import');
     } else if (ext === 'xlsx' || ext === 'xls') {
@@ -4121,6 +5208,12 @@ function handleImportQuestionsDirect(e){
 
   if(qs.length === 0) return alert('No questions found to import. Supported: PDF question papers, CSV, and Numbered text (1. Question... A. Opt...)');
 
+  const pubCheck = validateExamForPublication(qs, window.lastPageTelemetry || []);
+  if (!pubCheck.canPublish && !window.__swBypassPublishGuard) {
+    ex.status = 'DRAFT';
+    alert(`Imported questions saved as DRAFT (not published LIVE to students).\n\n${pubCheck.criticalIssues.length} CRITICAL extraction issue(s) need review:\n${pubCheck.criticalIssues.slice(0, 12).join(', ')}\n\nOpening Question Manager so you can review and fix them before publishing LIVE.`);
+  }
+
   if(!ex.questions) ex.questions = [];
   ex.questions = ex.questions.concat(qs);
   saveAllState();
@@ -4137,7 +5230,10 @@ function handleImportQuestionsDirect(e){
   const barEl = document.getElementById('importExtractedImagesBar');
   if (barEl) barEl.style.display = 'none';
 
-  showFlash(`Imported ${qs.length} question(s) into '${ex.title}'.`);
+  showFlash(`Imported ${qs.length} question(s) into '${ex.title}' (${ex.status || 'LIVE'}).`);
+  if (!pubCheck.canPublish && !window.__swBypassPublishGuard && typeof openQuestionManagerModal === 'function') {
+    openQuestionManagerModal(ex.id);
+  }
 }
 
 function openAddQuestionsModal(id, title){
@@ -4173,14 +5269,21 @@ async function handleModalFilePick(input){
     const ext = file.name.split('.').pop().toLowerCase();
     if (ext === 'pdf') {
       const buffer = await file.arrayBuffer();
-      const res = await parsePdfDocument(buffer);
+      const res = await parsePdfDocument(buffer, {
+        onProgress: (msg) => { if (statusEl) { statusEl.style.color = '#2563eb'; statusEl.innerText = msg; } }
+      });
       window.tempModalQuestions = res.questions;
       window.tempModalImages = res.images;
       window.lastDiagnosticReport = res.diagnosticReport || [];
       document.getElementById('modalQuestionsText').value = formatQuestionsAsPipeText(res.questions);
       if (statusEl) {
-        statusEl.style.color = '#15803d';
-        statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} diagram(s) from '${file.name}'.`;
+        const ocrNote = res.ocrSummary && res.ocrSummary.triggeredPages.length
+          ? (res.ocrSummary.failedPages.length
+            ? ` (OCR partial: ${res.ocrSummary.succeededPages.length}/${res.ocrSummary.triggeredPages.length})`
+            : ` (OCR: ${res.ocrSummary.succeededPages.length} page(s))`)
+          : '';
+        statusEl.style.color = (res.ocrSummary && res.ocrSummary.failedPages.length) ? '#b45309' : '#15803d';
+        statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} diagram(s) from '${file.name}'${ocrNote}.`;
       }
       renderExtractedImagesPreview(res.images, barEl, res.questions, 'modal');
     } else if (ext === 'xlsx' || ext === 'xls') {
@@ -4237,6 +5340,12 @@ function handleImportQuestionsFromModal(e){
 
   if(qs.length === 0) return alert('Please enter or upload at least one question.');
 
+  const pubCheck = validateExamForPublication(qs, window.lastPageTelemetry || []);
+  if (!pubCheck.canPublish && !window.__swBypassPublishGuard) {
+    ex.status = 'DRAFT';
+    alert(`Imported questions saved as DRAFT (not published LIVE to students).\n\n${pubCheck.criticalIssues.length} CRITICAL extraction issue(s) need review:\n${pubCheck.criticalIssues.slice(0, 12).join(', ')}\n\nOpening Question Manager so you can review and fix them before publishing LIVE.`);
+  }
+
   if(!ex.questions) ex.questions = [];
   ex.questions = ex.questions.concat(qs);
   saveAllState();
@@ -4246,7 +5355,10 @@ function handleImportQuestionsFromModal(e){
   window.tempModalQuestions = null;
   window.tempModalImages = null;
   closeAddQuestionsModal();
-  showFlash(`Successfully imported ${qs.length} question(s) into '${ex.title}'.`);
+  showFlash(`Successfully imported ${qs.length} question(s) into '${ex.title}' (${ex.status || 'LIVE'}).`);
+  if (!pubCheck.canPublish && !window.__swBypassPublishGuard && typeof openQuestionManagerModal === 'function') {
+    openQuestionManagerModal(ex.id);
+  }
 }
 
 function openEditCodeModal(id, title, code){

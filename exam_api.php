@@ -4,16 +4,18 @@
 // Handles secure code verification, server-side timer, autosave, and grading
 // =====================================================================
 
+if (session_status() === PHP_SESSION_NONE) {
+    @session_start();
+}
+
 header('Content-Type: application/json; charset=utf-8');
-header('Access-Control-Allow-Origin: *');
-header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type');
+
+require_once __DIR__ . '/db.php';
+swApplyStrictCorsHeaders();
 
 if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     exit(0);
 }
-
-require_once __DIR__ . '/db.php';
 
 $rawInput = file_get_contents('php://input');
 $input = json_decode($rawInput, true);
@@ -23,6 +25,49 @@ if (!$input) {
 
 $action = trim($_GET['action'] ?? $input['action'] ?? '');
 $clientIp = $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1';
+
+if ($action === 'csrf_token') {
+    echo json_encode(['success' => true, 'csrf_token' => swEnsureCsrfToken()]);
+    exit;
+}
+
+$swStateChangingActions = [
+    'student_login', 'student_logout', 'save_verification_photo',
+    'verify_code', 'start_attempt', 'log_focus_event', 'save_response', 'submit_attempt'
+];
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' || in_array($action, $swStateChangingActions, true)) {
+    swEnforceWriteSecurity($input);
+}
+
+function swValidateAttemptOwnershipForSession(string $token, array $input = []): array {
+    $sessionRoll = trim((string)($_SESSION['candidate_roll'] ?? $_SESSION['student_roll'] ?? ''));
+    $sessionExamId = intval($_SESSION['candidate_exam_id'] ?? 0);
+    if ($sessionRoll === '' || $sessionExamId <= 0) {
+        http_response_code(401);
+        echo json_encode(['success' => false, 'error' => 'Authenticated candidate exam session required.']);
+        exit;
+    }
+    $attempt = ExamDB::getAttemptByToken($token);
+    if (!is_array($attempt)) {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'error' => 'Attempt session not found.']);
+        exit;
+    }
+    $attRoll = trim((string)($attempt['roll'] ?? ''));
+    $attExamId = intval($attempt['examId'] ?? 0);
+    if ($attRoll === '' || strcasecmp($attRoll, $sessionRoll) !== 0 || $attExamId !== $sessionExamId) {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'error' => 'Attempt does not belong to the authenticated candidate or exam session.']);
+        exit;
+    }
+    $reqExamId = intval($input['examId'] ?? $_GET['exam_id'] ?? 0);
+    if ($reqExamId > 0 && $reqExamId !== $sessionExamId) {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'error' => 'Requested exam ID does not match active candidate session.']);
+        exit;
+    }
+    return $attempt;
+}
 
 // ---------------------------------------------------------------------
 // 0a. STUDENT LOGIN (SERVER-SIDE AUTH WITHOUT EXPOSING profiles.json)
@@ -52,10 +97,44 @@ if ($action === 'student_login') {
         }
     }
     if ($matched) {
+        unset($_SESSION['candidate_roll'], $_SESSION['student_roll'], $_SESSION['candidate_exam_id']);
+        if (PHP_SAPI !== 'cli' && !headers_sent()) {
+            @session_regenerate_id(true);
+        }
+        $_SESSION['candidate_roll'] = trim((string)($matched['roll'] ?? $matched['username'] ?? $u));
         echo json_encode(['success' => true, 'profile' => $matched]);
     } else {
         echo json_encode(['success' => false, 'error' => 'Invalid Roll Number or Password. Only administrator-registered candidates are authorized.']);
     }
+    exit;
+}
+
+// ---------------------------------------------------------------------
+// 0a-2. STUDENT LOGOUT (CLEAR CANDIDATE SESSION WITHOUT TOUCHING ADMIN)
+// ---------------------------------------------------------------------
+if ($action === 'student_logout') {
+    unset($_SESSION['candidate_roll'], $_SESSION['student_roll'], $_SESSION['candidate_exam_id']);
+    if (empty($_SESSION['admin'])) {
+        $_SESSION = [];
+        if (PHP_SAPI !== 'cli' && !headers_sent() && ini_get('session.use_cookies')) {
+            $params = session_get_cookie_params();
+            @setcookie(
+                session_name(),
+                '',
+                time() - 42000,
+                $params['path'] ?? '/',
+                $params['domain'] ?? '',
+                !empty($params['secure']),
+                !empty($params['httponly'])
+            );
+        }
+        @session_destroy();
+    } else {
+        if (PHP_SAPI !== 'cli' && !headers_sent()) {
+            @session_regenerate_id(true);
+        }
+    }
+    echo json_encode(['success' => true]);
     exit;
 }
 
@@ -71,13 +150,36 @@ if ($action === 'list_exams') {
         unset($safeExam['file'], $safeExam['paperFile']);
         if (isset($safeExam['questions']) && is_array($safeExam['questions'])) {
             foreach ($safeExam['questions'] as &$q) {
-                unset($q['ans'], $q['answer'], $q['correctAnswer']);
+                unset($q['ans'], $q['answer'], $q['correctAnswer'], $q['explanation']);
             }
             unset($q);
         }
         $safeExams[] = $safeExam;
     }
     echo json_encode(['success' => true, 'exams' => $safeExams]);
+    exit;
+}
+
+// ---------------------------------------------------------------------
+// 0c. LIST STUDENT'S OWN SUBMITTED RESULTS (WITH SOLUTIONS IF RELEASED)
+// ---------------------------------------------------------------------
+if ($action === 'list_results') {
+    $roll = trim($input['roll'] ?? $_GET['roll'] ?? '');
+    if ($roll === '') {
+        echo json_encode(['success' => false, 'error' => 'Roll number required.']);
+        exit;
+    }
+    $allResults = ExamDB::getAllResults();
+    $myResults = [];
+    foreach ($allResults as $r) {
+        if (strcasecmp(trim($r['roll'] ?? ''), $roll) === 0) {
+            if (($r['result_visibility'] ?? 'immediate') === 'hidden') {
+                $r['solutions'] = [];
+            }
+            $myResults[] = $r;
+        }
+    }
+    echo json_encode(['success' => true, 'results' => $myResults]);
     exit;
 }
 
@@ -182,10 +284,23 @@ if ($action === 'verify_code') {
 // 2. START EXAMINATION ATTEMPT (SERVER-SIDE TIMER INITIALIZATION)
 // ---------------------------------------------------------------------
 if ($action === 'start_attempt') {
+    $sessionRoll = trim((string)($_SESSION['candidate_roll'] ?? $_SESSION['student_roll'] ?? ''));
+    if ($sessionRoll === '') {
+        http_response_code(401);
+        echo json_encode(['success' => false, 'error' => 'Candidate authentication required before starting an examination.']);
+        exit;
+    }
+
     $code = strtoupper(trim($input['code'] ?? ''));
     $examId = intval($input['examId'] ?? 0);
     $name = trim($input['name'] ?? 'Candidate');
-    $roll = trim($input['roll'] ?? 'SW001');
+    $postedRoll = trim((string)($input['roll'] ?? ''));
+    if ($postedRoll !== '' && strcasecmp($postedRoll, $sessionRoll) !== 0) {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'error' => 'Requested roll number does not match the authenticated candidate session.']);
+        exit;
+    }
+    $roll = $sessionRoll;
 
     $exam = null;
     if ($examId > 0) {
@@ -268,6 +383,15 @@ if ($action === 'start_attempt') {
         $elapsed = time() - intval($att['startTimestamp']);
         $remaining = max(0, intval($att['durationSeconds']) - $elapsed);
 
+        $prevRoll = trim((string)($_SESSION['candidate_roll'] ?? ''));
+        $prevExam = intval($_SESSION['candidate_exam_id'] ?? 0);
+        if ($prevExam !== intval($exam['id']) || strcasecmp($prevRoll, $roll) !== 0) {
+            if (PHP_SAPI !== 'cli' && !headers_sent()) {
+                @session_regenerate_id(true);
+            }
+        }
+        $_SESSION['candidate_roll'] = $roll;
+        $_SESSION['candidate_exam_id'] = intval($exam['id']);
         echo json_encode([
             'success' => true,
             'token' => $resumeToken,
@@ -309,6 +433,17 @@ if ($action === 'start_attempt') {
     }
 
     $res = ExamDB::createAttempt($exam['id'], $name, $roll, $code, $clientIp);
+    if (!empty($res['success'])) {
+        $prevRoll = trim((string)($_SESSION['candidate_roll'] ?? ''));
+        $prevExam = intval($_SESSION['candidate_exam_id'] ?? 0);
+        if ($prevExam !== intval($exam['id']) || strcasecmp($prevRoll, $roll) !== 0) {
+            if (PHP_SAPI !== 'cli' && !headers_sent()) {
+                @session_regenerate_id(true);
+            }
+        }
+        $_SESSION['candidate_roll'] = $roll;
+        $_SESSION['candidate_exam_id'] = intval($exam['id']);
+    }
     echo json_encode($res);
     exit;
 }
@@ -325,9 +460,46 @@ if ($action === 'get_attempt') {
 
     $attempt = ExamDB::getAttemptByToken($token);
     if (!$attempt) {
+        http_response_code(403);
         echo json_encode(['success' => false, 'error' => 'Attempt session not found.']);
         exit;
     }
+
+    $attRoll = trim((string)($attempt['roll'] ?? ''));
+    $attExamId = intval($attempt['examId'] ?? 0);
+    $reqExamId = intval($input['examId'] ?? $_GET['exam_id'] ?? 0);
+    if ($reqExamId > 0 && $reqExamId !== $attExamId) {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'error' => 'Attempt token does not match the requested exam.']);
+        exit;
+    }
+
+    $sessionRoll = trim((string)($_SESSION['candidate_roll'] ?? $_SESSION['student_roll'] ?? ''));
+    if ($sessionRoll === '') {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'error' => 'Candidate authentication required to bind exam attempt session.']);
+        exit;
+    }
+    if ($attRoll === '' || strcasecmp($attRoll, $sessionRoll) !== 0) {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'error' => 'Attempt token does not belong to the authenticated candidate.']);
+        exit;
+    }
+
+    $examRecord = ExamDB::getExamById($attExamId);
+    if (!$examRecord) {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'error' => 'Associated exam record not found.']);
+        exit;
+    }
+
+    if (intval($_SESSION['candidate_exam_id'] ?? 0) !== $attExamId) {
+        if (PHP_SAPI !== 'cli' && !headers_sent()) {
+            @session_regenerate_id(true);
+        }
+    }
+    $_SESSION['candidate_roll'] = $attRoll;
+    $_SESSION['candidate_exam_id'] = $attExamId;
 
     $elapsed = time() - intval($attempt['startTimestamp']);
     $remaining = max(0, intval($attempt['durationSeconds']) - $elapsed);
@@ -361,9 +533,11 @@ if ($action === 'log_focus_event') {
     $details = trim($input['details'] ?? '');
 
     if (empty($token)) {
+        http_response_code(400);
         echo json_encode(['success' => false, 'error' => 'Attempt token required.']);
         exit;
     }
+    swValidateAttemptOwnershipForSession($token, $input);
 
     $res = ExamDB::logFocusEvent($token, $eventType, $timestamp, $details);
     echo json_encode($res);
@@ -380,9 +554,11 @@ if ($action === 'save_response') {
     $isMarked = !empty($input['isMarked']);
 
     if (empty($token)) {
+        http_response_code(400);
         echo json_encode(['success' => false, 'error' => 'Attempt token required.']);
         exit;
     }
+    swValidateAttemptOwnershipForSession($token, $input);
 
     $focusData = [
         'tabSwitchCount' => isset($input['tabSwitchCount']) ? intval($input['tabSwitchCount']) : null,
@@ -401,9 +577,11 @@ if ($action === 'save_response') {
 if ($action === 'submit_attempt') {
     $token = trim($input['token'] ?? '');
     if (empty($token)) {
+        http_response_code(400);
         echo json_encode(['success' => false, 'error' => 'Attempt token required.']);
         exit;
     }
+    swValidateAttemptOwnershipForSession($token, $input);
 
     $focusData = [
         'tabSwitchCount' => isset($input['tabSwitchCount']) ? intval($input['tabSwitchCount']) : null,

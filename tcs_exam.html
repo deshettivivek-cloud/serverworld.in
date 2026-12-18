@@ -500,9 +500,10 @@ let questions=[], currentQ=0, answers={}, marked={}, visited={0:true};
 
 async function loadQs(){
   try{
-    let r=await fetch('exams.json?t='+Date.now());
+    let r=await fetch('exam_api.php?action=list_exams&t='+Date.now(), { credentials: 'same-origin' });
     if(r.ok){
-      let ex=await r.json();
+      let payload=await r.json();
+      let ex=Array.isArray(payload && payload.exams) ? payload.exams : [];
       let mc=ex.find(e=>e.category==='MakeCode' || (e.title && e.title.includes('MakeCode')));
       if(mc && mc.questions && mc.questions.length>0) questions=mc.questions;
     }
@@ -542,7 +543,7 @@ function formatQuestionStatement(q){
   let img = q.image || q.img || q.image_url;
   if(img){
     let src = img;
-    if(!src.startsWith('http') && !src.startsWith('data:') && !src.startsWith('/')){
+    if(!src.startsWith('http') && !src.startsWith('data:') && !src.startsWith('/') && !src.startsWith('media.php')){
       src = (src.startsWith('uploads/') ? '' : 'uploads/') + src;
     }
     html += `
