@@ -1,5 +1,5 @@
 # Protect sensitive server data, backups, and SQL files from direct HTTP download
-<FilesMatch "^(attempts\.json|exams_backup\.json|profiles\.json|responses\.json|results\.json|schema\.sql|exam_portal_all_files\.zip|\.env)$">
+<FilesMatch "^(attempts\.json|exams\.json|exams_backup\.json|profiles\.json|responses\.json|results\.json|schema\.sql|exam_portal_all_files\.zip|\.env)$">
     <IfModule mod_authz_core.c>
         Require all denied
     </IfModule>

@@ -421,9 +421,17 @@ async function login(){
 
   // 1. Try server-side PHP authentication first (works on XAMPP/LAN even with .htaccess blocking profiles.json)
   try {
+    let csrfToken = '';
+    try {
+      const tr = await fetch('exam_api.php?action=csrf_token', { credentials: 'same-origin' });
+      if (tr.ok) { const td = await tr.json(); csrfToken = (td && td.csrf_token) || ''; }
+    } catch (e) {}
+    const loginHeaders = { 'Content-Type': 'application/json' };
+    if (csrfToken) loginHeaders['X-CSRF-Token'] = csrfToken;
     const apiRes = await fetch('exam_api.php?action=student_login', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: loginHeaders,
       body: JSON.stringify({ username: u, password: p })
     });
     if (apiRes.ok) {

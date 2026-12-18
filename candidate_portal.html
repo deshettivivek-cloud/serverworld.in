@@ -3609,6 +3609,56 @@ function escapeHtml(str){
 
 function $(id){ return document.getElementById(id); }
 
+(function installExamApiCsrfInterceptor(){
+  if (typeof window.fetch !== 'function' || window.__swExamCsrfHooked) return;
+  const origFetch = window.fetch.bind(window);
+  let csrfToken = '';
+  let csrfPromise = null;
+  async function ensureCsrf(forceRefresh) {
+    if (csrfToken && !forceRefresh) return csrfToken;
+    if (!csrfPromise || forceRefresh) {
+      csrfPromise = (async () => {
+        try {
+          const r = await origFetch('exam_api.php?action=csrf_token', { credentials: 'same-origin' });
+          if (r.ok) {
+            const d = await r.json();
+            if (d && d.csrf_token) csrfToken = d.csrf_token;
+          }
+        } catch (e) {}
+        csrfPromise = null;
+        return csrfToken;
+      })();
+    }
+    return csrfPromise;
+  }
+  window.fetch = async function(input, init) {
+    const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+    const method = ((init && init.method) || 'GET').toUpperCase();
+    if (url.indexOf('exam_api.php') !== -1 && method === 'POST') {
+      const sendWithTok = async (tok) => {
+        const nextInit = Object.assign({ credentials: 'same-origin' }, init || {});
+        const headers = new Headers(nextInit.headers || {});
+        if (tok) headers.set('X-CSRF-Token', tok);
+        nextInit.headers = headers;
+        return origFetch(input, nextInit);
+      };
+      const tok = await ensureCsrf(false);
+      let resp = await sendWithTok(tok);
+      if (resp.status === 403) {
+        const cloned = resp.clone();
+        const errData = await cloned.json().catch(() => null);
+        if (errData && /csrf/i.test(errData.error || '')) {
+          const freshTok = await ensureCsrf(true);
+          if (freshTok) resp = await sendWithTok(freshTok);
+        }
+      }
+      return resp;
+    }
+    return origFetch(input, init);
+  };
+  window.__swExamCsrfHooked = true;
+})();
+
 let rawProfile = localStorage.getItem('sw_active_profile');
 if(!rawProfile){
   location.replace('student_login.html');
@@ -4482,6 +4532,81 @@ function renderAndPrintScorecard(r){
   let fsExit = parseInt(r.fullscreenExitCount || 0);
   let totInt = tabSw + fsExit;
 
+  let solSource = (Array.isArray(r.solutions) && r.solutions.length > 0)
+    ? r.solutions
+    : (exams.find(e => e.id === r.examId || e.title === r.examTitle)?.questions || []);
+  let subjectMap = {};
+  if(solSource.length > 0){
+    const perQDefaultMark = (totalMarks > 0 && Math.abs(totalMarks - solSource.length * 4) < 0.01) ? 4 : 1;
+    const distinctRawTopics = new Set(solSource.map(it => (it.topic || '').trim()).filter(Boolean));
+    const useSubjectFallback = (distinctRawTopics.size < 2);
+    solSource.forEach((item, qIdx) => {
+      let t = (item.topic || '').trim();
+      if(useSubjectFallback){
+        const hint = ((item.topic || '') + ' ' + (item.explanation || '')).toUpperCase();
+        if(hint.includes('MATH')) t = 'Mathematics';
+        else if(hint.includes('PHYS')) t = 'Physics';
+        else if(hint.includes('CHEM')) t = 'Chemistry';
+        else if(solSource.length === 75){
+          const qn = parseInt(item.num || (qIdx + 1), 10);
+          if(qn >= 1 && qn <= 25) t = 'Mathematics';
+          else if(qn >= 26 && qn <= 50) t = 'Physics';
+          else if(qn >= 51 && qn <= 75) t = 'Chemistry';
+        }
+      }
+      if(t){
+        if(!subjectMap[t]) subjectMap[t] = { total: 0, correct: 0, marks: 0, maxMarks: 0 };
+        const qm = (totalMarks === 300 && solSource.length === 75) ? 4 : (parseFloat(item.marks) || perQDefaultMark);
+        subjectMap[t].total++;
+        subjectMap[t].maxMarks += qm;
+        let isCor = false;
+        if(item.isCorrect !== undefined) {
+          isCor = !!item.isCorrect;
+        } else if(r.userAnswers && r.userAnswers[qIdx] !== undefined) {
+          const uAns = (typeof r.userAnswers[qIdx] === 'object' && r.userAnswers[qIdx] !== null) ? r.userAnswers[qIdx].selected : r.userAnswers[qIdx];
+          isCor = (uAns !== null && uAns !== '' && parseInt(uAns) === parseInt(item.ans || 0));
+        }
+        if(isCor){
+          subjectMap[t].correct++;
+          subjectMap[t].marks += qm;
+        }
+      }
+    });
+  }
+  const subjKeys = Object.keys(subjectMap);
+  let subjectTableHtml = '';
+  if(subjKeys.length >= 2){
+    subjectTableHtml = `
+      <div style="margin-bottom:22px">
+        <div style="font-size:13px;font-weight:800;color:#1e3a8a;margin-bottom:8px;text-transform:uppercase;letter-spacing:0.4px">Subject-Wise Marks Breakdown</div>
+        <table style="width:100%;border-collapse:collapse;font-size:13px;border:1px solid #cbd5e1">
+          <thead>
+            <tr style="background:#f1f5f9;color:#0f172a;text-align:left">
+              <th style="padding:8px 12px;border:1px solid #cbd5e1">Subject</th>
+              <th style="padding:8px 12px;border:1px solid #cbd5e1">Questions</th>
+              <th style="padding:8px 12px;border:1px solid #cbd5e1">Correct</th>
+              <th style="padding:8px 12px;border:1px solid #cbd5e1">Marks Obtained</th>
+              <th style="padding:8px 12px;border:1px solid #cbd5e1">Accuracy</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${subjKeys.map(k => {
+              const d = subjectMap[k];
+              const sAcc = d.total > 0 ? Math.round((d.correct / d.total) * 100) : 0;
+              return `<tr>
+                <td style="padding:8px 12px;border:1px solid #cbd5e1;font-weight:700">${escapeHtml(k)}</td>
+                <td style="padding:8px 12px;border:1px solid #cbd5e1">${d.total}</td>
+                <td style="padding:8px 12px;border:1px solid #cbd5e1">${d.correct}</td>
+                <td style="padding:8px 12px;border:1px solid #cbd5e1;font-weight:800;color:#1e3a8a">${d.marks} / ${d.maxMarks}</td>
+                <td style="padding:8px 12px;border:1px solid #cbd5e1;font-weight:700;color:${sAcc >= 60 ? '#15803d' : '#dc2626'}">${sAcc}%</td>
+              </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
   let printWin = window.open('', '_blank', 'width=880,height=820');
   printWin.document.write(`
     <!DOCTYPE html>
@@ -4556,6 +4681,7 @@ function renderAndPrintScorecard(r){
         <div>Incorrect Answers: <b style="color:#dc2626">${incorrect}</b></div>
         <div>Unanswered: <b style="color:#64748b">${unanswered}</b></div>
       </div>
+      ${subjectTableHtml}
       <div class="footer">
         <div>Verified CBT System Report • Server World Online Portal</div>
         <div>Attempt ID: ${escapeHtml(r.attemptId || 'ATT-' + Date.now())}</div>
@@ -5021,8 +5147,12 @@ function saveProfile(){
   loadMocks();
 }
 
-function logout(){
+async function logout(){
+  try {
+    await fetch('exam_api.php?action=student_logout', { method: 'POST', credentials: 'same-origin' });
+  } catch(e) {}
   localStorage.removeItem('sw_active_profile');
+  sessionStorage.removeItem('sw_active_attempt');
   location.href = 'index.html';
 }
 
@@ -5040,9 +5170,9 @@ async function syncExams(notify){
       let apiResp = await fetch('exam_api.php?action=list_exams&t=' + Date.now());
       if(apiResp.ok){
         let apiData = await apiResp.json();
-        if(apiData && apiData.success === true && Array.isArray(apiData.exams) && apiData.exams.length > 0){
-          let filtered = apiData.exams.filter(e => !((e.category || '').toUpperCase().includes('VI CLASS')));
-          localStorage.setItem('sw_exams', JSON.stringify(filtered));
+        if(apiData && apiData.success === true && Array.isArray(apiData.exams)){
+          let filtered = apiData.exams.filter(e => !((e.category || '').toUpperCase().includes('VI CLASS')) && (e.status || 'LIVE') === 'LIVE');
+          try { localStorage.setItem('sw_exams', JSON.stringify(filtered)); } catch(lsErr){}
           exams = filtered;
           renderHome();
           loadMocks();
@@ -5084,6 +5214,22 @@ async function syncExams(notify){
 // SYNC RESULTS STORE
 async function syncResults(){
   try{
+    const myRoll = (activeProfile && (activeProfile.roll || activeProfile.username)) ? (activeProfile.roll || activeProfile.username) : '';
+    if(myRoll){
+      try{
+        let apiResp = await fetch('exam_api.php?action=list_results&roll=' + encodeURIComponent(myRoll) + '&t=' + Date.now());
+        if(apiResp.ok){
+          let apiData = await apiResp.json();
+          if(apiData && apiData.success === true && Array.isArray(apiData.results)){
+            results = apiData.results;
+            try { localStorage.setItem('sw_results', JSON.stringify(apiData.results)); } catch(lsErr){}
+            loadResults();
+            renderHome();
+            return;
+          }
+        }
+      }catch(apiErr){}
+    }
     if(typeof dbGetResults === 'function'){
       let data = await dbGetResults();
       if(data && data.length > 0){
@@ -6025,6 +6171,9 @@ function renderSectionsBar(){
     `;
   });
   container.innerHTML = html;
+  if(window.SWRenderer && typeof window.SWRenderer.renderMath === 'function'){
+    window.SWRenderer.renderMath(container);
+  }
 }
 
 function ServerWorldSwitchSec(secIdx, el){
@@ -6782,11 +6931,28 @@ function showResultDetail(res){
 
   let topicMap = {};
   if(solSource.length > 0){
+    const perQDefaultMark = (solSource.length > 0 && totalMarks > 0 && Math.abs(totalMarks - solSource.length * 4) < 0.01) ? 4 : 1;
+    const distinctRawTopics = new Set(solSource.map(it => (it.topic || '').trim()).filter(Boolean));
+    const useSubjectFallback = (distinctRawTopics.size < 2);
     solSource.forEach((item, idx) => {
       let t = (item.topic || '').trim();
+      if(useSubjectFallback){
+        const hint = ((item.topic || '') + ' ' + (item.explanation || '')).toUpperCase();
+        if(hint.includes('MATH')) t = 'Mathematics';
+        else if(hint.includes('PHYS')) t = 'Physics';
+        else if(hint.includes('CHEM')) t = 'Chemistry';
+        else if(solSource.length === 75){
+          const qn = parseInt(item.num || (idx + 1), 10);
+          if(qn >= 1 && qn <= 25) t = 'Mathematics';
+          else if(qn >= 26 && qn <= 50) t = 'Physics';
+          else if(qn >= 51 && qn <= 75) t = 'Chemistry';
+        }
+      }
       if(t){
-        if(!topicMap[t]) topicMap[t] = { total: 0, correct: 0 };
+        if(!topicMap[t]) topicMap[t] = { total: 0, correct: 0, marks: 0, maxMarks: 0 };
+        const qm = (totalMarks === 300 && solSource.length === 75) ? 4 : (parseFloat(item.marks) || perQDefaultMark);
         topicMap[t].total++;
+        topicMap[t].maxMarks += qm;
         let isCor = false;
         if(item.isCorrect !== undefined) {
           isCor = !!item.isCorrect;
@@ -6794,15 +6960,17 @@ function showResultDetail(res){
           let uAns = res.userAnswers[idx].selected !== undefined ? res.userAnswers[idx].selected : res.userAnswers[idx];
           isCor = (parseInt(uAns) === parseInt(item.ans));
         }
-        if(isCor) topicMap[t].correct++;
+        if(isCor){
+          topicMap[t].correct++;
+          topicMap[t].marks += qm;
+        }
       }
     });
   }
 
   let topicKeys = Object.keys(topicMap);
   if(topicKeys.length >= 2){
-    // Real topic analysis based on genuine question topics
-    $('swAnalysisTitle').innerText = 'Topic Performance Analysis';
+    $('swAnalysisTitle').innerText = 'Subject / Topic Performance Analysis';
     let h = '';
     topicKeys.forEach(tName => {
       let tData = topicMap[tName];
@@ -6812,7 +6980,7 @@ function showResultDetail(res){
         <div style="margin-bottom:10px">
           <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:3px">
             <span style="font-weight:700;color:#1e293b">• ${escapeHtml(tName)}</span>
-            <span style="font-weight:800;color:${colorClass}">${tData.correct}/${tData.total} (${tAcc}%)</span>
+            <span style="font-weight:800;color:${colorClass}">${tData.marks}/${tData.maxMarks} Marks (${tData.correct}/${tData.total} • ${tAcc}%)</span>
           </div>
           <div style="height:8px;background:#e2e8f0;border-radius:4px;overflow:hidden">
             <div style="height:100%;width:${tAcc}%;background:${colorClass};border-radius:4px"></div>
@@ -6971,6 +7139,9 @@ function openSolutionsModal(){
       if(!item.image && currEx && currEx.questions && currEx.questions[idx] && currEx.questions[idx].image){
         item.image = currEx.questions[idx].image;
       }
+      if(!item.optionImages && currEx && currEx.questions && currEx.questions[idx] && currEx.questions[idx].optionImages){
+        item.optionImages = currEx.questions[idx].optionImages;
+      }
       if(!item.passage && currEx && currEx.questions && currEx.questions[idx] && currEx.questions[idx].passage){
         item.passage = currEx.questions[idx].passage;
       }
@@ -7098,9 +7269,20 @@ function renderSolutionsContent(){
   filtered.forEach(item => {
     // Normalise correct answer index (0 to 3)
     let cIdx = item.correctAnsIdx !== undefined ? item.correctAnsIdx : null;
-    if(cIdx === null && item.correctAns){
-      if(typeof item.correctAns === 'number') cIdx = item.correctAns;
-      else if(typeof item.correctAns === 'string') cIdx = item.correctAns.trim().toUpperCase().charCodeAt(0) - 65;
+    if(cIdx === null && item.correctAns !== undefined && item.correctAns !== null){
+      if(typeof item.correctAns === 'number'){
+        cIdx = item.correctAns;
+      } else if(typeof item.correctAns === 'string'){
+        let caTrim = item.correctAns.trim();
+        if(/^[A-Da-d]$/.test(caTrim)){
+          cIdx = caTrim.toUpperCase().charCodeAt(0) - 65;
+        } else if(/^[1-4]$/.test(caTrim)){
+          cIdx = parseInt(caTrim, 10) - 1;
+        } else {
+          let matchIdx = (item.opts || []).findIndex(o => String(o || '').trim() === caTrim);
+          if(matchIdx >= 0) cIdx = matchIdx;
+        }
+      }
     }
     if(cIdx === null || cIdx < 0) cIdx = 0;
 
@@ -7163,9 +7345,10 @@ function renderSolutionsContent(){
         tag = `<span style="background:#dc2626;color:#ffffff;font-size:12px;font-weight:700;padding:2px 8px;border-radius:3px">✗ Your Selection</span>`;
       }
 
+      let optImgSrc = (Array.isArray(item.optionImages) && item.optionImages[optIdx]) ? item.optionImages[optIdx] : '';
       optsHtml += `
         <div style="background:${rowBg};border:1.5px solid ${rowBorder};color:${rowColor};font-weight:${rowWeight};padding:9px 14px;border-radius:8px;font-size:13px;display:flex;justify-content:space-between;align-items:center;gap:10px">
-          <span><b>${String.fromCharCode(65 + optIdx)}.</b> ${escapeHtml(optText)}</span>
+          <span><b>${String.fromCharCode(65 + optIdx)}.</b> ${optImgSrc ? `<img src="${escapeHtml(optImgSrc)}" alt="Option ${String.fromCharCode(65 + optIdx)}" style="max-height:76px;border-radius:4px;display:inline-block;vertical-align:middle;margin-left:6px">` : escapeHtml(optText)}</span>
           ${tag}
         </div>
       `;
@@ -7228,6 +7411,9 @@ function renderSolutionsContent(){
   });
 
   container.innerHTML = html;
+  if(window.SWRenderer && typeof window.SWRenderer.renderMath === 'function'){
+    window.SWRenderer.renderMath(container);
+  }
 }
 
 

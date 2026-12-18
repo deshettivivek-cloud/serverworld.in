@@ -7,6 +7,9 @@ $PASS = file_exists($passFile) ? trim(file_get_contents($passFile)) : 'admin123'
 $loginError = '';
 if(isset($_POST['pass'])){
     if(trim($_POST['pass']) === $PASS){
+        if (PHP_SAPI !== 'cli' && !headers_sent()) {
+            @session_regenerate_id(true);
+        }
         $_SESSION['admin'] = true;
     } else {
         $loginError = 'Incorrect password. Please try again.';
@@ -15,24 +18,40 @@ if(isset($_POST['pass'])){
 if(isset($_GET['logout'])){ session_destroy(); header('Location: admin.php'); exit; }
 $isAuth = !empty($_SESSION['admin']);
 
-if($isAuth && isset($_POST['action']) && $_POST['action'] === 'change_admin_password'){
-    $curr = trim($_POST['current_pass'] ?? '');
-    $newP = trim($_POST['new_pass'] ?? '');
-    $confP = trim($_POST['confirm_pass'] ?? '');
-    if($curr !== $PASS){
-        $flash = ['type' => 'error', 'msg' => 'Current password is incorrect.'];
-    } elseif($newP !== $confP){
-        $flash = ['type' => 'error', 'msg' => 'New passwords do not match.'];
-    } elseif(strlen($newP) < 4){
-        $flash = ['type' => 'error', 'msg' => 'Password must be at least 4 characters.'];
-    } else {
-        @file_put_contents($passFile, $newP);
-        $PASS = $newP;
-        $flash = ['type' => 'success', 'msg' => 'Admin password successfully updated.'];
+require_once __DIR__ . '/db.php';
+$swFormCsrfToken = swEnsureCsrfToken();
+
+function swVerifyAdminHtmlFormCsrf(): bool {
+    $origin = trim((string)($_SERVER['HTTP_ORIGIN'] ?? ''));
+    if ($origin !== '' && !swIsTrustedOrigin($origin)) {
+        return false;
     }
+    $expected = swEnsureCsrfToken();
+    $provided = trim((string)($_POST['csrf_token'] ?? $_SERVER['HTTP_X_CSRF_TOKEN'] ?? ''));
+    return $provided !== '' && hash_equals($expected, $provided);
 }
 
-require_once __DIR__ . '/db.php';
+if($isAuth && isset($_POST['action']) && $_POST['action'] === 'change_admin_password'){
+    if(!swVerifyAdminHtmlFormCsrf()){
+        http_response_code(403);
+        $flash = ['type' => 'error', 'msg' => 'Invalid or missing CSRF token.'];
+    } else {
+        $curr = trim($_POST['current_pass'] ?? '');
+        $newP = trim($_POST['new_pass'] ?? '');
+        $confP = trim($_POST['confirm_pass'] ?? '');
+        if($curr !== $PASS){
+            $flash = ['type' => 'error', 'msg' => 'Current password is incorrect.'];
+        } elseif($newP !== $confP){
+            $flash = ['type' => 'error', 'msg' => 'New passwords do not match.'];
+        } elseif(strlen($newP) < 4){
+            $flash = ['type' => 'error', 'msg' => 'Password must be at least 4 characters.'];
+        } else {
+            @file_put_contents($passFile, $newP);
+            $PASS = $newP;
+            $flash = ['type' => 'success', 'msg' => 'Admin password successfully updated.'];
+        }
+    }
+}
 
 $resultsFile = __DIR__.'/results.json';
 $examsFile = __DIR__.'/exams.json';
@@ -122,15 +141,75 @@ if($isAuth && isset($_GET['action']) && $_GET['action'] === 'export_results_exce
 
     $output = fopen('php://output', 'w');
 
-    fputcsv($output, [
+    // Compute per-subject marks columns when any exported exam has 2+ subjects (e.g. Mathematics / Physics / Chemistry)
+    $allExamsById = [];
+    foreach($exams as $exItem){
+        $allExamsById[strval($exItem['id'] ?? '')] = $exItem;
+    }
+    $subjectOrder = [];
+    $rowSubjectData = [];
+    foreach($exportResults as $rIdx => $r){
+        $ex = $allExamsById[strval($r['examId'] ?? '')] ?? null;
+        $sols = (!empty($r['solutions']) && is_array($r['solutions'])) ? $r['solutions'] : (($ex && !empty($ex['questions'])) ? $ex['questions'] : []);
+        $totalQ = count($sols);
+        $rMax = floatval($r['totalMarks'] ?? $r['total'] ?? $totalQ);
+        $defaultQMark = ($totalQ > 0 && $rMax > 0 && abs($rMax - ($totalQ * 4)) < 0.01) ? 4.0 : 1.0;
+        $distinctRawTopics = [];
+        foreach($sols as $it){
+            $rt = trim($it['topic'] ?? '');
+            if($rt !== '') $distinctRawTopics[$rt] = true;
+        }
+        $useFallback = count($distinctRawTopics) < 2;
+        $sMap = [];
+        foreach($sols as $qIdx => $it){
+            $t = trim($it['topic'] ?? '');
+            if($useFallback){
+                $hint = strtoupper(trim(($it['topic'] ?? '') . ' ' . ($it['explanation'] ?? '')));
+                if(strpos($hint, 'MATH') !== false) $t = 'Mathematics';
+                elseif(strpos($hint, 'PHYS') !== false) $t = 'Physics';
+                elseif(strpos($hint, 'CHEM') !== false) $t = 'Chemistry';
+                elseif($totalQ === 75){
+                    $qn = intval($it['num'] ?? ($qIdx + 1));
+                    if($qn >= 1 && $qn <= 25) $t = 'Mathematics';
+                    elseif($qn >= 26 && $qn <= 50) $t = 'Physics';
+                    elseif($qn >= 51 && $qn <= 75) $t = 'Chemistry';
+                }
+            }
+            if($t === '') continue;
+            if(!isset($sMap[$t])) $sMap[$t] = 0.0;
+            $qm = ($rMax == 300 && $totalQ === 75) ? 4.0 : (floatval($it['marks'] ?? $defaultQMark) ?: $defaultQMark);
+            $isCor = false;
+            if(isset($it['isCorrect'])){
+                $isCor = !empty($it['isCorrect']);
+            } elseif(isset($r['userAnswers']) && isset($r['userAnswers'][$qIdx])){
+                $ua = is_array($r['userAnswers'][$qIdx]) ? ($r['userAnswers'][$qIdx]['selected'] ?? null) : $r['userAnswers'][$qIdx];
+                $isCor = ($ua !== null && $ua !== '' && intval($ua) === intval($it['ans'] ?? 0));
+            }
+            if($isCor) $sMap[$t] += $qm;
+        }
+        if(count($sMap) >= 2){
+            foreach($sMap as $sk => $sv){
+                if(!in_array($sk, $subjectOrder, true)) $subjectOrder[] = $sk;
+            }
+        }
+        $rowSubjectData[$rIdx] = $sMap;
+    }
+
+    $headerCols = [
         'Rank',
         'Candidate Name',
         'Candidate Roll / URN',
         'Exam Title',
+        'Exam Date',
         'Access Code',
         'Score Obtained',
         'Total Questions',
-        'Max Marks',
+        'Max Marks'
+    ];
+    foreach($subjectOrder as $sName){
+        $headerCols[] = $sName . ' Marks';
+    }
+    $headerCols = array_merge($headerCols, [
         'Correct Answers',
         'Incorrect Answers',
         'Unanswered Questions',
@@ -140,12 +219,16 @@ if($isAuth && isset($_GET['action']) && $_GET['action'] === 'export_results_exce
         'Pass / Fail Status',
         'Submission Timestamp'
     ]);
+    fputcsv($output, $headerCols);
 
     if(empty($exportResults)){
-        fputcsv($output, ['-', 'No records found matching the requested filter', '-', '-', '-', '0', '0', '0', '0', '0', '0', '0%', '-', 'Clean (0)', '-', date('Y-m-d H:i:s')]);
+        $emptyRow = ['-', 'No records found matching the requested filter', '-', '-', date('Y-m-d'), '-', '0', '0', '0'];
+        foreach($subjectOrder as $sName) $emptyRow[] = '0';
+        $emptyRow = array_merge($emptyRow, ['0', '0', '0', '0%', '-', 'Clean (0)', '-', date('Y-m-d H:i:s')]);
+        fputcsv($output, $emptyRow);
     } else {
         $rank = 1;
-        foreach($exportResults as $r){
+        foreach($exportResults as $rIdx => $r){
             $score = floatval($r['score'] ?? 0);
             $total = floatval($r['totalMarks'] ?? $r['total'] ?? 10);
             $pct = $total > 0 ? round(($score / $total) * 100, 1) : 0;
@@ -153,16 +236,26 @@ if($isAuth && isset($_GET['action']) && $_GET['action'] === 'export_results_exce
             $tabSw = intval($r['tabSwitchCount'] ?? 0);
             $fsExit = intval($r['fullscreenExitCount'] ?? 0);
             $integrity = ($tabSw + $fsExit === 0) ? 'Clean (0)' : ($tabSw . ' tab switches, ' . $fsExit . ' exits');
+            $exRow = $allExamsById[strval($r['examId'] ?? '')] ?? null;
+            $rawTs = trim($r['timestamp'] ?? $r['date'] ?? $r['submittedAt'] ?? $r['submissionTime'] ?? $r['created_at'] ?? ($exRow['created'] ?? ''));
+            $examDate = $rawTs !== '' ? substr($rawTs, 0, 10) : '-';
 
-            fputcsv($output, [
+            $rowCols = [
                 '#' . $rank++,
                 $r['name'] ?? 'Candidate',
                 $r['roll'] ?? '-',
                 $r['examTitle'] ?? 'Online Assessment',
+                $examDate,
                 $r['accessCode'] ?? '-',
                 $score,
                 $r['total'] ?? count($r['solutions'] ?? []),
-                $total,
+                $total
+            ];
+            $sMap = $rowSubjectData[$rIdx] ?? [];
+            foreach($subjectOrder as $sName){
+                $rowCols[] = isset($sMap[$sName]) ? $sMap[$sName] : (count($sMap) ? 0 : '-');
+            }
+            $rowCols = array_merge($rowCols, [
                 $r['correct'] ?? 0,
                 $r['incorrect'] ?? 0,
                 $r['unanswered'] ?? 0,
@@ -170,8 +263,9 @@ if($isAuth && isset($_GET['action']) && $_GET['action'] === 'export_results_exce
                 $r['timeTaken'] ?? '-',
                 $integrity,
                 $status,
-                $r['timestamp'] ?? $r['date'] ?? ''
+                $rawTs
             ]);
+            fputcsv($output, $rowCols);
         }
 
         // If an individual submission result is exported, also append question-by-question response breakdown
@@ -299,14 +393,32 @@ function swEnforceExamPublishStatus($examId){
 // =====================================================================
 if(isset($_GET['api']) && $_GET['api'] === '1'){
   header('Content-Type: application/json; charset=utf-8');
+  swApplyStrictCorsHeaders();
+  if(($_GET['action'] ?? '') === 'csrf_token'){
+    echo json_encode(['success' => true, 'csrf_token' => swEnsureCsrfToken()]);
+    exit;
+  }
   $rawBody = file_get_contents('php://input');
+  $contentLen = intval($_SERVER['CONTENT_LENGTH'] ?? 0);
+  $maxApiBytes = 25 * 1024 * 1024;
+  if($contentLen > $maxApiBytes || strlen($rawBody) > $maxApiBytes){
+    http_response_code(413);
+    echo json_encode(['success' => false, 'error' => 'Request payload exceeds maximum allowed size (25 MB).']);
+    exit;
+  }
   $payload = json_decode($rawBody, true);
   if(!is_array($payload)) $payload = [];
   $apiAction = $payload['action'] ?? ($_GET['action'] ?? '');
+  if(($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST'){
+    swEnforceWriteSecurity($payload);
+  }
 
   if($apiAction === 'admin_login'){
     $tryPass = trim($payload['adminPass'] ?? '');
     if($tryPass !== '' && hash_equals($PASS, $tryPass)){
+      if (PHP_SAPI !== 'cli' && !headers_sent()) {
+        @session_regenerate_id(true);
+      }
       $_SESSION['admin'] = true;
       echo json_encode(['success' => true]);
     } else {
@@ -345,6 +457,29 @@ if(isset($_GET['api']) && $_GET['api'] === '1'){
     exit;
   }
 
+  if($apiAction === 'delete_exam'){
+    $examIdRaw = $payload['examId'] ?? $payload['id'] ?? null;
+    if($examIdRaw === null || $examIdRaw === '' || !preg_match('/^\d{1,18}$/', trim((string)$examIdRaw)) || intval($examIdRaw) <= 0){
+      http_response_code(400);
+      echo json_encode(['success' => false, 'error' => 'Invalid Exam ID.']);
+      exit;
+    }
+    $ok = ExamDB::deleteExam($examIdRaw);
+    $cleanup = ExamDB::getLastMediaCleanup();
+    if(!$ok){
+      http_response_code(500);
+      echo json_encode(['success' => false, 'error' => 'Failed to delete exam record.']);
+      exit;
+    }
+    echo json_encode(['success' => true, 'mediaCleanup' => $cleanup]);
+    exit;
+  }
+
+  if($apiAction === 'list_exams'){
+    echo json_encode(['success' => true, 'exams' => ExamDB::getAllExams()]);
+    exit;
+  }
+
   if($apiAction === 'save_candidate'){
     $cand = $payload['candidate'] ?? null;
     if(!is_array($cand)){
@@ -377,11 +512,245 @@ if(isset($_GET['api']) && $_GET['api'] === '1'){
     exit;
   }
 
+  if($apiAction === 'ocr_pages'){
+    if(!swIsLocalRequest()){
+      http_response_code(403);
+      echo json_encode(['success' => false, 'error' => 'OCR processing is restricted to local server requests.']);
+      exit;
+    }
+    $pages = $payload['pages'] ?? null;
+    if(!is_array($pages)){
+      http_response_code(400);
+      echo json_encode(['success' => false, 'error' => 'Invalid OCR payload: pages array is required.']);
+      exit;
+    }
+    $ocrRes = swRunLocalPaddleOcr($pages);
+    http_response_code(intval($ocrRes['httpStatus'] ?? 500));
+    echo json_encode($ocrRes['body'], JSON_UNESCAPED_UNICODE);
+    exit;
+  }
+
   echo json_encode(['success' => false, 'error' => 'Unknown API action.']);
   exit;
 }
 
+function swIsLocalRequest(): bool {
+  if(PHP_SAPI === 'cli') return true;
+  $remote = $_SERVER['REMOTE_ADDR'] ?? '';
+  return in_array($remote, ['127.0.0.1', '::1', 'localhost'], true);
+}
+
+function swCleanupTempDir(string $dir): void {
+  if($dir === '' || !is_dir($dir)) return;
+  $items = @scandir($dir);
+  if(is_array($items)){
+    foreach($items as $item){
+      if($item === '.' || $item === '..') continue;
+      $path = $dir . DIRECTORY_SEPARATOR . $item;
+      if(is_dir($path)){
+        swCleanupTempDir($path);
+      } else {
+        @unlink($path);
+      }
+    }
+  }
+  @rmdir($dir);
+}
+
+function swRunLocalPaddleOcr(array $pages, array $options = []): array {
+  $pythonExe = $options['pythonExe'] ?? 'D:\\ServerWorld_OCR_Lab\\.venv\\Scripts\\python.exe';
+  $workerScript = $options['workerScript'] ?? 'D:\\ServerWorld_OCR_Lab\\ocr_worker.py';
+  $maxPages = intval($options['maxPages'] ?? 6);
+  $maxImageBytes = intval($options['maxImageBytes'] ?? (10 * 1024 * 1024));
+  $timeoutSec = intval($options['timeoutSec'] ?? max(240, count($pages) * 240));
+
+  if(!is_file($pythonExe) || !is_file($workerScript)){
+    return [
+      'httpStatus' => 503,
+      'body' => [
+        'success' => false,
+        'error' => 'Local PaddleOCR worker is unavailable.',
+        'worker_available' => false
+      ]
+    ];
+  }
+
+  if(count($pages) === 0){
+    return [
+      'httpStatus' => 400,
+      'body' => ['success' => false, 'error' => 'At least one page image is required.']
+    ];
+  }
+  if(count($pages) > $maxPages){
+    return [
+      'httpStatus' => 400,
+      'body' => ['success' => false, 'error' => "Batch exceeds maximum allowed pages ({$maxPages})."]
+    ];
+  }
+
+  $tempDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'sw_ocr_' . bin2hex(random_bytes(8));
+  if(!@mkdir($tempDir, 0700, true)){
+    return [
+      'httpStatus' => 500,
+      'body' => ['success' => false, 'error' => 'Failed to create temporary OCR workspace.']
+    ];
+  }
+
+  try {
+    $workerPages = [];
+    foreach($pages as $idx => $entry){
+      if(!is_array($entry)){
+        return ['httpStatus' => 400, 'body' => ['success' => false, 'error' => "Invalid page entry at index {$idx}."]];
+      }
+      $pageRaw = $entry['page'] ?? $entry['page_number'] ?? $entry['pageNum'] ?? null;
+      if($pageRaw === null || filter_var($pageRaw, FILTER_VALIDATE_INT) === false){
+        return ['httpStatus' => 400, 'body' => ['success' => false, 'error' => "Invalid page number at index {$idx}."]];
+      }
+      $pageNum = intval($pageRaw);
+      if($pageNum < 1 || $pageNum > 5000){
+        return ['httpStatus' => 400, 'body' => ['success' => false, 'error' => "Page number out of range at index {$idx}."]];
+      }
+
+      $imgInput = $entry['image_base64'] ?? $entry['imageData'] ?? $entry['data_url'] ?? '';
+      if(!is_string($imgInput) || trim($imgInput) === ''){
+        return ['httpStatus' => 400, 'body' => ['success' => false, 'error' => "Missing PNG image data for page {$pageNum}."]];
+      }
+      $imgInput = trim($imgInput);
+      if(strpos($imgInput, 'data:') === 0){
+        if(!preg_match('/^data:image\/png;base64,(.+)$/is', $imgInput, $m)){
+          return ['httpStatus' => 400, 'body' => ['success' => false, 'error' => "Only PNG data URLs are allowed (page {$pageNum})."]];
+        }
+        $imgInput = $m[1];
+      }
+
+      $imgInputClean = preg_replace('/\s+/', '', $imgInput);
+      $binary = base64_decode($imgInputClean, true);
+      if($binary === false || strlen($binary) === 0){
+        return ['httpStatus' => 400, 'body' => ['success' => false, 'error' => "Invalid base64 image payload for page {$pageNum}."]];
+      }
+      if(strlen($binary) > $maxImageBytes){
+        return ['httpStatus' => 413, 'body' => ['success' => false, 'error' => "Page {$pageNum} PNG exceeds maximum allowed size."]];
+      }
+      if(substr($binary, 0, 8) !== "\x89PNG\r\n\x1a\n"){
+        return ['httpStatus' => 400, 'body' => ['success' => false, 'error' => "Invalid PNG signature for page {$pageNum}."]];
+      }
+      $imgInfo = @getimagesizefromstring($binary);
+      if($imgInfo === false || ($imgInfo[2] ?? 0) !== IMAGETYPE_PNG || ($imgInfo[0] ?? 0) < 1 || ($imgInfo[1] ?? 0) < 1){
+        return ['httpStatus' => 400, 'body' => ['success' => false, 'error' => "Corrupt or unsupported PNG image for page {$pageNum}."]];
+      }
+
+      $imgFile = $tempDir . DIRECTORY_SEPARATOR . "page_{$idx}_{$pageNum}.png";
+      if(@file_put_contents($imgFile, $binary) === false){
+        return ['httpStatus' => 500, 'body' => ['success' => false, 'error' => "Failed to stage temporary PNG for page {$pageNum}."]];
+      }
+      $workerPages[] = ['page' => $pageNum, 'image_path' => $imgFile];
+    }
+
+    $inputJsonPath = $tempDir . DIRECTORY_SEPARATOR . 'input.json';
+    $outputJsonPath = $tempDir . DIRECTORY_SEPARATOR . 'output.json';
+    if(@file_put_contents($inputJsonPath, json_encode(['pages' => $workerPages], JSON_UNESCAPED_SLASHES)) === false){
+      return ['httpStatus' => 500, 'body' => ['success' => false, 'error' => 'Failed to write OCR worker input manifest.']];
+    }
+
+    $stdoutLog = $tempDir . DIRECTORY_SEPARATOR . 'worker_stdout.log';
+    $stderrLog = $tempDir . DIRECTORY_SEPARATOR . 'worker_stderr.log';
+    $cmd = [$pythonExe, $workerScript, '--input', $inputJsonPath, '--output', $outputJsonPath];
+    $descriptors = [
+      0 => ['pipe', 'r'],
+      1 => ['file', $stdoutLog, 'w'],
+      2 => ['file', $stderrLog, 'w']
+    ];
+    $proc = @proc_open($cmd, $descriptors, $pipes, dirname($workerScript));
+    if(!is_resource($proc)){
+      return ['httpStatus' => 500, 'body' => ['success' => false, 'error' => 'Failed to start local PaddleOCR worker process.']];
+    }
+
+    @fclose($pipes[0]);
+
+    if(function_exists('set_time_limit')){
+      @set_time_limit($timeoutSec + 30);
+    }
+
+    $start = microtime(true);
+    $timedOut = false;
+
+    while(true){
+      $status = proc_get_status($proc);
+      if(!$status['running']){
+        break;
+      }
+      if((microtime(true) - $start) >= $timeoutSec){
+        $timedOut = true;
+        $pid = intval($status['pid'] ?? 0);
+        @proc_terminate($proc);
+        if(stripos(PHP_OS, 'WIN') === 0 && $pid > 0){
+          @exec('taskkill /F /T /PID ' . $pid . ' 2>NUL');
+        }
+        break;
+      }
+      usleep(100000);
+    }
+
+    $exitCode = proc_close($proc);
+    $stdout = is_file($stdoutLog) ? (@file_get_contents($stdoutLog) ?: '') : '';
+
+    if($timedOut){
+      return [
+        'httpStatus' => 504,
+        'body' => [
+          'success' => false,
+          'timed_out' => true,
+          'error' => "Local PaddleOCR worker timed out after {$timeoutSec}s."
+        ]
+      ];
+    }
+
+    $workerJsonRaw = is_file($outputJsonPath) ? @file_get_contents($outputJsonPath) : $stdout;
+    $workerData = is_string($workerJsonRaw) ? json_decode($workerJsonRaw, true) : null;
+    if(!is_array($workerData)){
+      return [
+        'httpStatus' => 502,
+        'body' => [
+          'success' => false,
+          'error' => 'Local PaddleOCR worker returned invalid JSON output.',
+          'exit_code' => $exitCode
+        ]
+      ];
+    }
+
+    $sanitizedPages = [];
+    foreach(($workerData['pages'] ?? []) as $p){
+      if(!is_array($p)) continue;
+      unset($p['image_path']);
+      $sanitizedPages[] = $p;
+    }
+
+    return [
+      'httpStatus' => !empty($workerData['ok']) ? 200 : 500,
+      'body' => [
+        'success' => !empty($workerData['ok']),
+        'partial' => !empty($workerData['partial']),
+        'engine' => $workerData['engine'] ?? 'paddleocr',
+        'total_pages' => $workerData['total_pages'] ?? count($sanitizedPages),
+        'succeeded_pages' => $workerData['succeeded_pages'] ?? 0,
+        'failed_pages' => $workerData['failed_pages'] ?? 0,
+        'model_load_ms' => $workerData['model_load_ms'] ?? null,
+        'elapsed_ms' => $workerData['elapsed_ms'] ?? null,
+        'peak_memory_mb' => $workerData['peak_memory_mb'] ?? null,
+        'pages' => $sanitizedPages,
+        'error' => $workerData['error'] ?? null
+      ]
+    ];
+  } finally {
+    swCleanupTempDir($tempDir);
+  }
+}
+
 if($isAuth && $_SERVER['REQUEST_METHOD']==='POST'){
+  if(!swVerifyAdminHtmlFormCsrf()){
+    http_response_code(403);
+    $flash = ['type'=>'error', 'msg'=>'Invalid or missing CSRF token. Please reload the page and try again.'];
+  } else {
   $action = $_POST['action'] ?? '';
 
   // 1. CREATE EXAM
@@ -769,10 +1138,19 @@ if($isAuth && $_SERVER['REQUEST_METHOD']==='POST'){
 
   // 9. DELETE EXAM
   if($action === 'delete_exam'){
-    $deleteId = intval($_POST['id'] ?? 0);
-    ExamDB::deleteExam($deleteId);
-    $exams = ExamDB::getAllExams();
-    $flash = ['type'=>'info', 'msg'=>'Assessment deleted successfully.'];
+    $deleteIdRaw = trim((string)($_POST['id'] ?? ''));
+    if(!preg_match('/^\d{1,18}$/', $deleteIdRaw) || intval($deleteIdRaw) <= 0){
+      $flash = ['type'=>'error', 'msg'=>'Invalid Assessment ID.'];
+    } else {
+      ExamDB::deleteExam($deleteIdRaw);
+      $exams = ExamDB::getAllExams();
+      $cleanup = ExamDB::getLastMediaCleanup();
+      if(is_array($cleanup) && empty($cleanup['ok'])){
+        $flash = ['type'=>'error', 'msg'=>'Assessment deleted, but some media assets could not be removed.'];
+      } else {
+        $flash = ['type'=>'info', 'msg'=>'Assessment deleted successfully.'];
+      }
+    }
   }
 
   // 10. DELETE RESULT
@@ -1240,6 +1618,7 @@ if($isAuth && $_SERVER['REQUEST_METHOD']==='POST'){
       $flash = ['type'=>'success', 'msg'=>'Course box removed from portal.'];
     }
   }
+  }
 }
 
 // Analytics calculations
@@ -1344,6 +1723,10 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
 .cand-tab-btn{padding:8px 16px;border-radius:6px;border:1px solid #cbd5e1;background:#f8fafc;font-size:12.5px;font-weight:700;color:#475569;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
 .cand-tab-btn.active{background:#2563eb;color:#fff;border-color:#1d4ed8}
 </style>
+<link rel="stylesheet" href="assets/katex/katex.min.css">
+<script src="assets/katex/katex.min.js"></script>
+<script src="assets/katex/contrib/auto-render.min.js"></script>
+<script src="assets/sw_question_renderer.js"></script>
 </head>
 <body>
 <header style="background:#104085;color:#fff;padding:12px 24px;display:flex;justify-content:space-between;align-items:center;box-shadow:0 1px 3px rgba(0,0,0,.1)">
@@ -3100,11 +3483,10 @@ function renderCandidateReviewQuestions(){
   if(!sub) return;
 
   let solutions = sub.solutions || [];
+  const targetExam = allExamsData.find(e => parseInt(e.id) === parseInt(sub.examId) || (sub.examTitle && e.title === sub.examTitle));
 
   // Fallback if solutions array was not cached: construct from exam questions & userAnswers
-  if(!solutions.length && sub.examId){
-    const targetExam = allExamsData.find(e => parseInt(e.id) === parseInt(sub.examId));
-    if(targetExam && targetExam.questions){
+  if(!solutions.length && targetExam && targetExam.questions){
       const uAnswers = sub.userAnswers || {};
       solutions = targetExam.questions.map((q, qIdx) => {
         const uAns = (uAnswers[qIdx] !== undefined && uAnswers[qIdx] !== null) 
@@ -3116,6 +3498,8 @@ function renderCandidateReviewQuestions(){
           num: qIdx + 1,
           q: q.q,
           opts: q.opts || [],
+          image: q.image || '',
+          optionImages: q.optionImages || null,
           userAns: uAns,
           correctAns: letters[correctIdx] || 'A',
           isCorrect: (uAns !== null && parseInt(uAns) === correctIdx),
@@ -3123,7 +3507,15 @@ function renderCandidateReviewQuestions(){
           topic: q.topic || targetExam.title
         };
       });
-    }
+  } else if(solutions.length && targetExam && targetExam.questions){
+    solutions = solutions.map((s, qIdx) => {
+      const tq = targetExam.questions[qIdx];
+      if(!tq) return s;
+      return Object.assign({}, s, {
+        image: s.image || tq.image || '',
+        optionImages: (Array.isArray(s.optionImages) && s.optionImages.some(Boolean)) ? s.optionImages : (tq.optionImages || null)
+      });
+    });
   }
 
   const total = solutions.length;
@@ -3194,6 +3586,7 @@ function renderCandidateReviewQuestions(){
           ${statusBadge}
         </div>
         <div style="font-size:14px;font-weight:600;color:#0f172a;margin-bottom:12px;line-height:1.5">${escapeHtml(s.q)}</div>
+        ${s.image ? `<div style="margin:6px 0 12px;text-align:center;background:#f8fafc;padding:10px;border-radius:6px;border:1px solid #e2e8f0"><img src="${escapeHtml((s.image.startsWith('http') || s.image.startsWith('/') || s.image.startsWith('data:')) ? s.image : (s.image.startsWith('uploads/') ? '' : 'uploads/') + s.image)}" alt="Question Diagram" style="max-height:240px;max-width:100%;border-radius:4px"></div>` : ''}
         
         <div style="display:flex;flex-direction:column;gap:6px">
     `;
@@ -3240,10 +3633,11 @@ function renderCandidateReviewQuestions(){
           tag = '<span style="color:#059669;font-weight:800;margin-left:auto;font-size:12px">✓ Correct Answer Key</span>';
         }
 
+        const optImgSrc = (Array.isArray(s.optionImages) && s.optionImages[oIdx]) ? s.optionImages[oIdx] : '';
         html += `
           <div style="display:flex;align-items:center;gap:10px;padding:8px 12px;background:${optBg};border:1px solid ${optBorder};border-radius:6px;font-size:13px;color:${optColor}">
             <b style="min-width:20px">${optLetters[oIdx]}.</b>
-            <span style="flex:1">${escapeHtml(opt)}</span>
+            <span style="flex:1">${optImgSrc ? `<img src="${escapeHtml(optImgSrc)}" alt="Option ${optLetters[oIdx]}" style="max-height:76px;border-radius:4px;display:block;margin:2px 0">` : escapeHtml(opt)}</span>
             ${tag}
           </div>
         `;
@@ -3264,6 +3658,9 @@ function renderCandidateReviewQuestions(){
   });
 
   listEl.innerHTML = html;
+  if(window.SWRenderer && typeof window.SWRenderer.renderMath === 'function'){
+    window.SWRenderer.renderMath(listEl);
+  }
 }
 
 function setReviewFilter(f){
@@ -3351,6 +3748,81 @@ function printStudentScorecard(idx){
   const totInt = tabSw + fsExit;
   const rank = sub.allIndiaRank || sub.rank || (idx + 1);
 
+  // Build Subject-Wise Breakdown (Mathematics / Physics / Chemistry or Topics)
+  const targetExam = (typeof allExamsData !== 'undefined') ? allExamsData.find(e => parseInt(e.id) === parseInt(sub.examId) || (sub.examTitle && e.title === sub.examTitle)) : null;
+  let solSource = (Array.isArray(sub.solutions) && sub.solutions.length > 0) ? sub.solutions : ((targetExam && targetExam.questions) ? targetExam.questions : []);
+  let subjectMap = {};
+  if(solSource.length > 0){
+    const perQDefaultMark = (total > 0 && Math.abs(total - solSource.length * 4) < 0.01) ? 4 : 1;
+    const distinctRawTopics = new Set(solSource.map(it => (it.topic || '').trim()).filter(Boolean));
+    const useSubjectFallback = (distinctRawTopics.size < 2);
+    solSource.forEach((item, qIdx) => {
+      let t = (item.topic || '').trim();
+      if(useSubjectFallback){
+        const hint = ((item.topic || '') + ' ' + (item.explanation || '')).toUpperCase();
+        if(hint.includes('MATH')) t = 'Mathematics';
+        else if(hint.includes('PHYS')) t = 'Physics';
+        else if(hint.includes('CHEM')) t = 'Chemistry';
+        else if(solSource.length === 75){
+          const qn = parseInt(item.num || (qIdx + 1), 10);
+          if(qn >= 1 && qn <= 25) t = 'Mathematics';
+          else if(qn >= 26 && qn <= 50) t = 'Physics';
+          else if(qn >= 51 && qn <= 75) t = 'Chemistry';
+        }
+      }
+      if(t){
+        if(!subjectMap[t]) subjectMap[t] = { total: 0, correct: 0, marks: 0, maxMarks: 0 };
+        const qm = (total === 300 && solSource.length === 75) ? 4 : (parseFloat(item.marks) || perQDefaultMark);
+        subjectMap[t].total++;
+        subjectMap[t].maxMarks += qm;
+        let isCor = false;
+        if(item.isCorrect !== undefined) {
+          isCor = !!item.isCorrect;
+        } else if(sub.userAnswers && sub.userAnswers[qIdx] !== undefined) {
+          const uAns = (typeof sub.userAnswers[qIdx] === 'object' && sub.userAnswers[qIdx] !== null) ? sub.userAnswers[qIdx].selected : sub.userAnswers[qIdx];
+          isCor = (uAns !== null && uAns !== '' && parseInt(uAns) === parseInt(item.ans || 0));
+        }
+        if(isCor){
+          subjectMap[t].correct++;
+          subjectMap[t].marks += qm;
+        }
+      }
+    });
+  }
+  const subjKeys = Object.keys(subjectMap);
+  let subjectTableHtml = '';
+  if(subjKeys.length >= 2){
+    subjectTableHtml = `
+      <div style="margin-bottom:24px">
+        <div style="font-size:13px;font-weight:800;color:#1e3a8a;margin-bottom:8px;text-transform:uppercase;letter-spacing:0.4px">Subject-Wise Marks Breakdown</div>
+        <table style="width:100%;border-collapse:collapse;font-size:13px;border:1px solid #cbd5e1">
+          <thead>
+            <tr style="background:#f1f5f9;color:#0f172a;text-align:left">
+              <th style="padding:8px 12px;border:1px solid #cbd5e1">Subject</th>
+              <th style="padding:8px 12px;border:1px solid #cbd5e1">Questions</th>
+              <th style="padding:8px 12px;border:1px solid #cbd5e1">Correct</th>
+              <th style="padding:8px 12px;border:1px solid #cbd5e1">Marks Obtained</th>
+              <th style="padding:8px 12px;border:1px solid #cbd5e1">Accuracy</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${subjKeys.map(k => {
+              const d = subjectMap[k];
+              const sAcc = d.total > 0 ? Math.round((d.correct / d.total) * 100) : 0;
+              return `<tr>
+                <td style="padding:8px 12px;border:1px solid #cbd5e1;font-weight:700">${escapeHtml(k)}</td>
+                <td style="padding:8px 12px;border:1px solid #cbd5e1">${d.total}</td>
+                <td style="padding:8px 12px;border:1px solid #cbd5e1">${d.correct}</td>
+                <td style="padding:8px 12px;border:1px solid #cbd5e1;font-weight:800;color:#1e3a8a">${d.marks} / ${d.maxMarks}</td>
+                <td style="padding:8px 12px;border:1px solid #cbd5e1;font-weight:700;color:${sAcc >= 60 ? '#15803d' : '#dc2626'}">${sAcc}%</td>
+              </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
   const printWin = window.open('', '_blank', 'width=880,height=800');
   printWin.document.write(`
     <!DOCTYPE html>
@@ -3419,6 +3891,7 @@ function printStudentScorecard(idx){
           <div class="metric-val" style="color:#0f172a">${escapeHtml(sub.timeTaken || '-')}</div>
         </div>
       </div>
+      ${subjectTableHtml}
       <div class="footer">
         <div>Generated by Server World CBT Examination System</div>
         <div>Official Record ID: ${escapeHtml(sub.attemptId || 'ATT-' + Date.now())}</div>
@@ -3825,11 +4298,40 @@ window.onclick = function(e){
 };
 
 // Initialize show more / show less pagination on load
+function swInjectFormCsrfTokens(){
+  const tok = <?= json_encode($swFormCsrfToken) ?>;
+  document.querySelectorAll('form[method="post"], form[method="POST"]').forEach(f => {
+    let inp = f.querySelector('input[name="csrf_token"]');
+    if(!inp){
+      inp = document.createElement('input');
+      inp.type = 'hidden';
+      inp.name = 'csrf_token';
+      f.appendChild(inp);
+    }
+    inp.value = tok;
+  });
+}
+document.addEventListener('submit', function(e){
+  const f = e.target;
+  if(f && f.tagName === 'FORM' && String(f.method || '').toLowerCase() === 'post'){
+    const tok = <?= json_encode($swFormCsrfToken) ?>;
+    let inp = f.querySelector('input[name="csrf_token"]');
+    if(!inp){
+      inp = document.createElement('input');
+      inp.type = 'hidden';
+      inp.name = 'csrf_token';
+      f.appendChild(inp);
+    }
+    inp.value = tok;
+  }
+}, true);
 document.addEventListener('DOMContentLoaded', function(){
+  swInjectFormCsrfTokens();
   applyResultsPagination();
   applyCandidatesPagination();
 });
 if(document.readyState !== 'loading'){
+  swInjectFormCsrfTokens();
   applyResultsPagination();
   applyCandidatesPagination();
 }

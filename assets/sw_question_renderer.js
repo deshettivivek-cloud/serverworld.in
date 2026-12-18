@@ -41,7 +41,7 @@
   function resolveAssetSrc(src) {
     if (!src) return '';
     const s = String(src).trim();
-    if (s.startsWith('http') || s.startsWith('data:') || s.startsWith('/')) return s;
+    if (s.startsWith('http') || s.startsWith('data:') || s.startsWith('/') || s.startsWith('media.php')) return s;
     return (s.startsWith('uploads/') ? '' : 'uploads/') + s;
   }
 
