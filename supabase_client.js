@@ -30,6 +30,21 @@ async function dbGetAdminPassword() {
   return localStorage.getItem('sw_admin_pass') || 'admin123';
 }
 
+async function dbVerifyAdminPassword(pass) {
+  try {
+    if (supabaseClient) {
+      const { data, error } = await supabaseClient.rpc('verify_admin_password', { p_pass: pass });
+      if (!error && typeof data === 'boolean') {
+        return data;
+      }
+    }
+  } catch (e) {
+    console.warn('Error verifying admin password via RPC:', e);
+  }
+  const stored = await dbGetAdminPassword();
+  return pass === stored;
+}
+
 async function dbSetAdminPassword(newPassword) {
   localStorage.setItem('sw_admin_pass', newPassword);
   try {

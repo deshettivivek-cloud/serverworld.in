@@ -1334,14 +1334,20 @@ async function handleAdminLogin(e){
   e.preventDefault();
   const pass = document.getElementById('adminPassInput').value.trim();
   const err = document.getElementById('loginError');
-  let storedPass = 'admin123';
-  if(typeof dbGetAdminPassword === 'function'){
-    storedPass = await dbGetAdminPassword();
+  let isValid = false;
+  if(typeof dbVerifyAdminPassword === 'function'){
+    isValid = await dbVerifyAdminPassword(pass);
   } else {
-    storedPass = localStorage.getItem('sw_admin_pass') || 'admin123';
+    let storedPass = 'admin123';
+    if(typeof dbGetAdminPassword === 'function'){
+      storedPass = await dbGetAdminPassword();
+    } else {
+      storedPass = localStorage.getItem('sw_admin_pass') || 'admin123';
+    }
+    isValid = (pass === storedPass);
   }
 
-  if(pass === storedPass){
+  if(isValid){
     if(err) err.style.display = 'none';
     sessionStorage.setItem('sw_admin_auth', 'true');
     sessionStorage.setItem('sw_xampp_admin_pass', pass);
