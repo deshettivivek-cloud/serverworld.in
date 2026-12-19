@@ -2536,8 +2536,8 @@ function linearizeBaselineItems(items) {
   const clean = attachHatItems(split).filter(it => (it.str || '').trim().length > 0);
   if (!clean.length) return '';
   clean.sort((a, b) => a.x - b.x || b.y - a.y);
-  const heights = clean.map(it => it.h || 10).filter(h => h > 4 && h < 18);
-  const baseH = heights.length ? Math.max(...heights) : 11;
+  const heights = clean.map(it => it.h || 10).filter(h => h > 4 && h < 18).sort((a, b) => a - b);
+  const baseH = heights.length ? heights[Math.floor(heights.length / 2)] : 11;
   // Estimate median baseline Y from normal-height items
   const baseYs = clean.filter(it => (it.h || 11) >= baseH * 0.78 && (it.h || 11) <= 18).map(it => it.y).sort((a, b) => a - b);
   const baseY = baseYs.length ? baseYs[Math.floor(baseYs.length / 2)] : clean[0].y;
@@ -2647,7 +2647,7 @@ function reconstructSpatialMath(items, radicals = [], midYOverride = null, hBars
     const minItemY = Math.min(...clean.map(it => it.y));
     const maxItemY = Math.max(...clean.map(it => it.y + (it.h || 10)));
     const isRadicalOverbar = (b) => (radicals || []).some(r =>
-      Math.abs(b.y - r.maxY) <= 2.5 && b.minX >= r.minX - 2 && b.maxX <= r.maxX + 2
+      Math.abs(b.y - r.maxY) <= 0.7 && b.minX >= r.minX - 2 && b.maxX <= r.maxX + 2
     );
     const candBars = hBars
       .filter(b => !isRadicalOverbar(b) && b.y >= minItemY - 2 && b.y <= maxItemY + 2 && b.maxX >= minItemX - 4 && b.minX <= maxItemX + 4)
