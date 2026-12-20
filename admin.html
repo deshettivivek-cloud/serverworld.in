@@ -1512,21 +1512,20 @@ async function handleAdminLogin(e){
   let isValid = false;
   if(typeof dbVerifyAdminPassword === 'function'){
     isValid = await dbVerifyAdminPassword(pass);
-  } else {
-    let storedPass = 'admin123';
-    if(typeof dbGetAdminPassword === 'function'){
-      storedPass = await dbGetAdminPassword();
-    } else {
-      storedPass = localStorage.getItem('sw_admin_pass') || 'admin123';
-    }
-    isValid = (pass === storedPass);
+  }
+  const xamppLoginRes = await syncToXamppAdmin('admin_login', { adminPass: pass }, true);
+  if(!isValid && xamppLoginRes && xamppLoginRes.success){
+    isValid = true;
   }
 
   if(isValid){
     if(err) err.style.display = 'none';
     sessionStorage.setItem('sw_admin_auth', 'true');
-    sessionStorage.setItem('sw_xampp_admin_pass', pass);
-    await syncToXamppAdmin('admin_login', { adminPass: pass }, true);
+    if(xamppLoginRes && xamppLoginRes.success){
+      sessionStorage.setItem('sw_xampp_admin_pass', pass);
+    } else {
+      sessionStorage.removeItem('sw_xampp_admin_pass');
+    }
     checkAuth();
     showFlash('Welcome to Server World Administrator Console.');
     initSupabaseData();
@@ -1537,6 +1536,8 @@ async function handleAdminLogin(e){
 
 function adminLogout(){
   sessionStorage.removeItem('sw_admin_auth');
+  sessionStorage.removeItem('sw_xampp_admin_pass');
+  if(typeof dbAdminLogout === 'function') dbAdminLogout();
   checkAuth();
 }
 
@@ -1559,14 +1560,8 @@ async function handleSaveNewAdminPassword(e){
   const confP = document.getElementById('cpConfirmPass').value.trim();
   const err = document.getElementById('cpError');
   
-  let stored = 'admin123';
-  if(typeof dbGetAdminPassword === 'function'){
-    stored = await dbGetAdminPassword();
-  } else {
-    stored = localStorage.getItem('sw_admin_pass') || 'admin123';
-  }
-
-  if(current !== stored){
+  const currentOk = (typeof dbVerifyAdminPassword === 'function') ? await dbVerifyAdminPassword(current) : false;
+  if(!currentOk){
     err.innerText = 'Current password is incorrect.';
     err.style.display = 'block';
     return;
@@ -1585,7 +1580,9 @@ async function handleSaveNewAdminPassword(e){
   if(typeof dbSetAdminPassword === 'function'){
     await dbSetAdminPassword(newP);
   } else {
-    localStorage.setItem('sw_admin_pass', newP);
+    err.innerText = 'Cloud admin password updates require server-side admin management.';
+    err.style.display = 'block';
+    return;
   }
 
   closeChangePasswordModal();
@@ -2859,10 +2856,19 @@ function extractSpatialQuestionData(pageItems, yTop, yBottom, qNum, radicals = [
 
   // Find option markers across 1)/2)/3)/4), (1)..(4), 1..4., a)/b)/c)/d), (a)..(d), a:/b:/c:/d:, A)/B)/C)/D)
   // First split any single PDF item that packs multiple inline markers (e.g. "a: Gestures b: Touch c: Motion d: Videos")
+  const isInsideOpenParen = (str, idx) => {
+    let depth = 0;
+    for (let ci = 0; ci < idx; ci++) {
+      if (str[ci] === '(') depth++;
+      else if (str[ci] === ')' && depth > 0) depth--;
+    }
+    return depth > 0;
+  };
   const expandedItems = [];
   for (const it of qItems) {
     const s = it.str || '';
-    const inlineMatches = [...s.matchAll(/(?:^|\s)([a-dA-D][\)\.:]|\([a-dA-D1-4]\)|[1-4]\))\s+/g)];
+    const inlineMatches = [...s.matchAll(/(?:^|\s)([a-dA-D][\)\.:]|\([a-dA-D1-4]\)|[1-4]\))\s+/g)]
+      .filter(m => !(/^[1-4]\)$/.test(m[1]) && isInsideOpenParen(s, m.index + (m[0].startsWith(' ') ? 1 : 0))));
     if (inlineMatches.length >= 2) {
       const w = it.w || (s.length * 5);
       for (let k = 0; k < inlineMatches.length; k++) {
@@ -3439,9 +3445,89 @@ function extractDiagramOnlyFromQuestionRegion(pageItems, pageCanvas, viewport, s
   };
 }
 
-function shouldRunOcrForPage(pageCharCount, hasImageXObject, hasGraphics) {
+function analyzePageTextQuality(items) {
+  let totalChars = 0;
+  let meaningfulChars = 0;
+  let wordCount = 0;
+  for (const it of (items || [])) {
+    const s = (it && it.str) ? String(it.str) : '';
+    const compact = s.replace(/\s+/g, '');
+    if (!compact) continue;
+    totalChars += compact.length;
+    const alnum = compact.replace(/[^A-Za-z0-9\u0900-\u0DFF]/g, '');
+    meaningfulChars += alnum.length;
+    const words = s.match(/[A-Za-z\u0900-\u0DFF]{2,}/g);
+    if (words) wordCount += words.length;
+  }
+  const alnumRatio = totalChars > 0 ? (meaningfulChars / totalChars) : 0;
+  return { totalChars, meaningfulChars, wordCount, alnumRatio };
+}
+
+function shouldRunOcrForPage(pageCharCount, hasImageXObject, hasGraphics, metrics = null) {
+  if (metrics && typeof metrics === 'object') {
+    const mc = typeof metrics.meaningfulChars === 'number' ? metrics.meaningfulChars : pageCharCount;
+    const wc = typeof metrics.wordCount === 'number' ? metrics.wordCount : 999;
+    const ratio = typeof metrics.alnumRatio === 'number' ? metrics.alnumRatio : 1;
+    if (hasImageXObject && ratio < 0.35 && mc < 300) return true;
+    if (hasImageXObject && wc < 25 && mc < 180) return true;
+    if (mc >= 120) return false;
+    return !!(hasImageXObject || hasGraphics || mc < 40);
+  }
   if (pageCharCount >= 120) return false;
   return !!(hasImageXObject || hasGraphics || pageCharCount < 40);
+}
+
+function filterRepeatedPageBoilerplate(pageRecords) {
+  if (!Array.isArray(pageRecords) || pageRecords.length < 3) return { filteredCount: 0 };
+  const numPages = pageRecords.length;
+  const minRepeatPages = Math.max(3, Math.ceil(numPages * 0.5));
+  const freqMap = new Map();
+
+  const normKey = (s) => String(s || '').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().toLowerCase();
+  const isProtectedInstruction = (s) => /^(?:\d+[\.\)]|\(\d+\)|[a-dA-D][\.\:\)]|Q(?:uestion)?\s*\d+|Read\s+the\s+following|Answer\s+the\s+following|Instructions?\s*:|Note\s*:|Section\s+|Part\s+)/i.test(s.trim());
+
+  for (const rec of pageRecords) {
+    const pageH = rec.pageH || 792;
+    const seenOnPage = new Set();
+    for (const it of (rec.origRawItems || rec.rawItems || [])) {
+      const s = (it.str || '').trim();
+      if (s.length < 3 || s.length > 90) continue;
+      if (isProtectedInstruction(s)) continue;
+      const inMargin = (it.y > pageH * 0.91 || it.y < pageH * 0.09);
+      const isRotated = !!it.isRotated;
+      if (!inMargin && !isRotated) continue;
+      const key = normKey(s);
+      if (!key || key.length < 3 || seenOnPage.has(key)) continue;
+      seenOnPage.add(key);
+      freqMap.set(key, (freqMap.get(key) || 0) + 1);
+    }
+  }
+
+  const repeatedKeys = new Set();
+  for (const [k, cnt] of freqMap.entries()) {
+    if (cnt >= minRepeatPages) repeatedKeys.add(k);
+  }
+  if (repeatedKeys.size === 0) return { filteredCount: 0 };
+
+  let filteredCount = 0;
+  for (const rec of pageRecords) {
+    const pageH = rec.pageH || 792;
+    const orig = rec.origRawItems || rec.rawItems || [];
+    const qLineYs = orig.filter(it => /^\s*(?:Q(?:uestion)?\.?\s*)?\d+[\.\)]/.test((it.str || '').trim())).map(it => it.y);
+    const kept = orig.filter(it => {
+      const s = (it.str || '').trim();
+      const inMargin = (it.y > pageH * 0.91 || it.y < pageH * 0.09);
+      const isRotated = !!it.isRotated;
+      const onQuestionLine = !isRotated && qLineYs.some(qy => Math.abs(qy - it.y) <= 4);
+      if ((inMargin || isRotated) && !onQuestionLine && repeatedKeys.has(normKey(s)) && !isProtectedInstruction(s)) {
+        filteredCount++;
+        return false;
+      }
+      return true;
+    });
+    rec.rawItems = kept;
+  }
+  return { filteredCount };
 }
 
 function buildLinesFromSpatialItems(colItems) {
@@ -3469,7 +3555,15 @@ function buildLinesFromSpatialItems(colItems) {
       lineText += t;
     }
     const cleaned = lineText.replace(/\s+/g, ' ').trim();
-    if (cleaned) linesOut.push({ text: cleaned, y: curLineY });
+    if (cleaned) {
+      const xMin = curLineItems[0].x;
+      let firstGap = 0;
+      if (curLineItems.length >= 2) {
+        const t0 = curLineItems[0];
+        firstGap = Math.max(0, curLineItems[1].x - (t0.x + (t0.w || (t0.str || '').length * 4)));
+      }
+      linesOut.push({ text: cleaned, y: curLineY, xMin, firstGap });
+    }
   };
   for (const it of sortedCol) {
     if (curLineY !== null && Math.abs(it.y - curLineY) > 5.5) {
@@ -3486,36 +3580,209 @@ function buildLinesFromSpatialItems(colItems) {
 }
 
 function buildPdfPageEntries(pageNum, page, rawItems, vecGeo, radicals) {
-  let colSplitX = null;
-  for (let sx = 250; sx <= 340; sx += 10) {
-    const crossing = rawItems.filter(it => it.x < sx - 4 && (it.x + (it.w || 6)) > sx + 4 && (it.str || '').trim().length > 2);
-    if (crossing.length > 1) continue;
-    const leftQs = rawItems.filter(it => it.x < 110 && /^\d+\.(?:\s|$)/.test((it.str || '').trim())).length;
-    const rightQs = rawItems.filter(it => it.x >= sx - 5 && it.x <= sx + 70 && /^\d+\.(?:\s|$)/.test((it.str || '').trim())).length;
-    if (leftQs >= 2 && rightQs >= 2) {
-      colSplitX = sx;
-      break;
+  const nonEmpty = (rawItems || []).filter(it => (it.str || '').trim().length > 0);
+  if (!nonEmpty.length) {
+    return { textChunk: '\n\n', entries: [{ pageNum, page, pageLines: [], pageItems: [], radicals, vecGeo }] };
+  }
+
+  let pageW = 0, pageH = 0;
+  try {
+    if (page && typeof page.getViewport === 'function') {
+      const vp1 = page.getViewport({ scale: 1.0 });
+      pageW = vp1.width || 0;
+      pageH = vp1.height || 0;
+    }
+  } catch (e) {}
+  if (!pageW) pageW = Math.max(...nonEmpty.map(it => it.x + (it.w || 6)));
+  if (!pageH) pageH = Math.max(...nonEmpty.map(it => it.y + (it.h || 10)));
+
+  // Helper: find best whitespace-gutter split X in [25%..75%] of pageW for a set of items
+  const findBestColumnGutter = (bandItems) => {
+    if (bandItems.length < 8) return null;
+    const minSx = pageW * 0.25;
+    const maxSx = pageW * 0.75;
+    const step = Math.max(2, Math.round(pageW / 200));
+    const minGutter = Math.max(8, pageW * 0.015);
+    const candidates = [];
+
+    for (let sx = minSx; sx <= maxSx; sx += step) {
+      let crossing = 0;
+      const left = [];
+      const right = [];
+      for (const it of bandItems) {
+        const iw = it.w || Math.max(4, (it.str || '').trim().length * 4.5);
+        const ix1 = it.x;
+        const ix2 = it.x + iw;
+        if (ix1 < sx - 2 && ix2 > sx + 2 && (it.str || '').trim().length > 1) {
+          crossing++;
+        } else if ((ix1 + ix2) / 2 < sx) {
+          left.push(it);
+        } else {
+          right.push(it);
+        }
+      }
+      if (crossing > 1 || (crossing === 1 && bandItems.length < 20)) continue;
+      if (left.length < 4 || right.length < 4) continue;
+
+      const leftYs = new Set(left.map(it => Math.round(it.y / 6)));
+      const rightYs = new Set(right.map(it => Math.round(it.y / 6)));
+      if (leftYs.size < 3 || rightYs.size < 3) continue;
+
+      const lMinY = Math.min(...left.map(it => it.y));
+      const lMaxY = Math.max(...left.map(it => it.y));
+      const rMinY = Math.min(...right.map(it => it.y));
+      const rMaxY = Math.max(...right.map(it => it.y));
+      const yOverlap = Math.min(lMaxY, rMaxY) - Math.max(lMinY, rMinY);
+      if (yOverlap < Math.max(36, pageH * 0.045)) continue;
+
+      // Reject single-column 4-option rows / math option fragments:
+      // Require either >= 1 question-start line per side OR >= 4 multi-word prose lines per side
+      const analyzeSide = (arr) => {
+        const byRow = {};
+        for (const it of arr) {
+          const rk = Math.round(it.y / 6);
+          byRow[rk] = (byRow[rk] ? byRow[rk] + ' ' : '') + (it.str || '');
+        }
+        let qStarts = 0, proseRows = 0;
+        for (const line of Object.values(byRow)) {
+          const s = line.trim();
+          if (/^(?:Question\s+|Q\.?\s*)?\d+\.(?:\s|$)|^\(\d+\)\s+[A-Za-z]/.test(s)) qStarts++;
+          const words = s.match(/[A-Za-z]{2,}/g) || [];
+          if (words.length >= 3) proseRows++;
+        }
+        return { qStarts, proseRows };
+      };
+      const lInfo = analyzeSide(left);
+      const rInfo = analyzeSide(right);
+      const bothHaveQs = lInfo.qStarts >= 1 && rInfo.qStarts >= 1;
+      const bothHaveProse = lInfo.proseRows >= 4 && rInfo.proseRows >= 4;
+      if (!bothHaveQs && !bothHaveProse) continue;
+
+      const leftMaxEdge = Math.max(...left.map(it => it.x + (it.w || 4)));
+      const rightMinEdge = Math.min(...right.map(it => it.x));
+      const gutterW = rightMinEdge - leftMaxEdge;
+      if (gutterW < minGutter && crossing > 0) continue;
+
+      candidates.push({ sx, crossing, gutterW: Math.max(0, gutterW) });
+    }
+
+    if (!candidates.length) return null;
+    // Prefer zero-crossing candidates if any exist
+    const zeroCross = candidates.filter(c => c.crossing === 0);
+    const pool = zeroCross.length ? zeroCross : candidates;
+
+    // Group contiguous passing sx positions into the widest gutter run and pick its midpoint
+    let bestRun = [pool[0]];
+    let curRun = [pool[0]];
+    for (let i = 1; i < pool.length; i++) {
+      if (pool[i].sx - pool[i - 1].sx <= step * 1.5) {
+        curRun.push(pool[i]);
+      } else {
+        if (curRun.length > bestRun.length) bestRun = curRun;
+        curRun = [pool[i]];
+      }
+    }
+    if (curRun.length > bestRun.length) bestRun = curRun;
+
+    const mid = bestRun[Math.floor(bestRun.length / 2)];
+    const centerSplit = (bestRun[0].sx + bestRun[bestRun.length - 1].sx) / 2;
+    // Verify genuine horizontal separation around centerSplit
+    const leftSide = bandItems.filter(it => (it.x + (it.w || 4) / 2) < centerSplit);
+    const rightSide = bandItems.filter(it => (it.x + (it.w || 4) / 2) >= centerSplit);
+    if (leftSide.length < 4 || rightSide.length < 4) return null;
+    const lRight = Math.max(...leftSide.filter(it => (it.x + (it.w || 4)) <= centerSplit + 4).map(it => it.x + (it.w || 4)));
+    const rLeft = Math.min(...rightSide.filter(it => it.x >= centerSplit - 4).map(it => it.x));
+    if ((rLeft - lRight) < minGutter && mid.gutterW < minGutter) return null;
+
+    return centerSplit;
+  };
+
+  // Group items into visual rows by Y to separate full-width headers/footers/passages from multi-column bands
+  const sortedByY = [...nonEmpty].sort((a, b) => b.y - a.y || a.x - b.x);
+  const rows = [];
+  for (const it of sortedByY) {
+    const last = rows[rows.length - 1];
+    if (last && Math.abs(last.y - it.y) <= 4.5) {
+      last.items.push(it);
+    } else {
+      rows.push({ y: it.y, items: [it] });
     }
   }
-  if (colSplitX !== null) {
-    const leftItems = rawItems.filter(it => (it.x + (it.w || 4) / 2) < colSplitX);
-    const rightItems = rawItems.filter(it => (it.x + (it.w || 4) / 2) >= colSplitX);
-    const leftLines = buildLinesFromSpatialItems(leftItems);
-    const rightLines = buildLinesFromSpatialItems(rightItems);
-    const textChunk = leftLines.map(l => l.text).join('\n') + '\n\n' + rightLines.map(l => l.text).join('\n') + '\n\n';
+
+  // First test the inner body (excluding top 8% / bottom 7% margin bands) for a global column gutter
+  const bodyItems = nonEmpty.filter(it => it.y <= pageH * 0.92 && it.y >= pageH * 0.07);
+  let globalSplitX = findBestColumnGutter(bodyItems.length >= 12 ? bodyItems : nonEmpty);
+
+  // Identify rows that genuinely span across the center (e.g. full-width headings, passages, headers, footers)
+  const isSpanningRow = (row, splitX) => {
+    const rItems = [...row.items].sort((a, b) => a.x - b.x);
+    const rx1 = rItems[0].x;
+    const lastIt = rItems[rItems.length - 1];
+    const rx2 = lastIt.x + (lastIt.w || 6);
+    const refX = splitX || (pageW * 0.5);
+    if (rx1 >= refX - 4 || rx2 <= refX + 4) return false;
+    // Check if any single item crosses refX OR if gap across refX is small (< 10pt, i.e. continuous prose)
+    for (const it of rItems) {
+      const iw = it.w || 6;
+      if (it.x < refX - 4 && (it.x + iw) > refX + 4 && iw > pageW * 0.06) return true;
+    }
+    let maxGapAtRef = 0;
+    for (let i = 0; i + 1 < rItems.length; i++) {
+      const aEnd = rItems[i].x + (rItems[i].w || 4);
+      const bStart = rItems[i + 1].x;
+      if (aEnd <= refX + 6 && bStart >= refX - 6) {
+        maxGapAtRef = Math.max(maxGapAtRef, bStart - aEnd);
+      }
+    }
+    return maxGapAtRef > 0 && maxGapAtRef < Math.max(8, pageW * 0.014);
+  };
+
+  // Segment page into vertical bands (spanning full-width bands vs. candidate multi-column bands)
+  const bands = [];
+  for (const row of rows) {
+    const span = isSpanningRow(row, globalSplitX);
+    const lastBand = bands[bands.length - 1];
+    if (lastBand && lastBand.isSpanning === span) {
+      lastBand.items.push(...row.items);
+    } else {
+      bands.push({ isSpanning: span, items: [...row.items] });
+    }
+  }
+
+  let textChunk = '';
+  const entries = [];
+  let hasAnyMultiCol = false;
+
+  for (const band of bands) {
+    if (!band.isSpanning) {
+      const bandYSpan = band.items.length ? (Math.max(...band.items.map(it => it.y)) - Math.min(...band.items.map(it => it.y))) : 0;
+      const bandSplit = (globalSplitX !== null || bandYSpan >= 36) ? findBestColumnGutter(band.items) : null;
+      if (bandSplit !== null) {
+        hasAnyMultiCol = true;
+        const leftItems = band.items.filter(it => (it.x + (it.w || 4) / 2) < bandSplit);
+        const rightItems = band.items.filter(it => (it.x + (it.w || 4) / 2) >= bandSplit);
+        const leftLines = buildLinesFromSpatialItems(leftItems);
+        const rightLines = buildLinesFromSpatialItems(rightItems);
+        textChunk += leftLines.map(l => l.text).join('\n') + '\n\n' + rightLines.map(l => l.text).join('\n') + '\n\n';
+        entries.push({ pageNum, page, pageLines: leftLines, pageItems: leftItems, radicals, vecGeo, colXMax: bandSplit });
+        entries.push({ pageNum, page, pageLines: rightLines, pageItems: rightItems, radicals, vecGeo, colXMin: bandSplit });
+        continue;
+      }
+    }
+    const bandLines = buildLinesFromSpatialItems(band.items);
+    textChunk += bandLines.map(l => l.text).join('\n') + '\n\n';
+    entries.push({ pageNum, page, pageLines: bandLines, pageItems: band.items, radicals, vecGeo });
+  }
+
+  if (!hasAnyMultiCol) {
+    const pageLines = buildLinesFromSpatialItems(rawItems);
     return {
-      textChunk,
-      entries: [
-        { pageNum, page, pageLines: leftLines, pageItems: leftItems, radicals, vecGeo, colXMax: colSplitX },
-        { pageNum, page, pageLines: rightLines, pageItems: rightItems, radicals, vecGeo, colXMin: colSplitX }
-      ]
+      textChunk: pageLines.map(l => l.text).join('\n') + '\n\n',
+      entries: [{ pageNum, page, pageLines, pageItems: rawItems, radicals, vecGeo }]
     };
   }
-  const pageLines = buildLinesFromSpatialItems(rawItems);
-  return {
-    textChunk: pageLines.map(l => l.text).join('\n') + '\n\n',
-    entries: [{ pageNum, page, pageLines, pageItems: rawItems, radicals, vecGeo }]
-  };
+
+  return { textChunk, entries };
 }
 
 function normalizeOcrRegionsToPdfItems(regions, viewport, scale) {
@@ -3648,17 +3915,18 @@ async function parsePdfDocument(arrayBuffer, options = {}) {
 
       for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
         const page = await pdf.getPage(pageNum);
+        const vp1 = page.getViewport({ scale: 1.0 });
         const textContent = await page.getTextContent();
         const styles = textContent.styles || {};
         const rawItems = textContent.items.map(item => {
           const itemY = item.transform[5];
           const itemX = item.transform[4];
           const itemH = Math.abs(item.transform[3]) || item.height || 10;
+          const rotDeg = Math.abs(Math.atan2(item.transform[1], item.transform[0]) * 180 / Math.PI);
           const fontInfo = styles[item.fontName] || {};
           const normStr = normalizePdfMathGlyphs(item.str, fontInfo.fontFamily || '');
-          return { str: normStr, rawStr: item.str, x: itemX, y: itemY, w: item.width || 0, h: itemH };
+          return { str: normStr, rawStr: item.str, x: itemX, y: itemY, w: item.width || 0, h: itemH, isRotated: rotDeg > 5 };
         });
-        const pageCharCount = rawItems.reduce((acc, it) => acc + (it.str || '').replace(/\s+/g, '').length, 0);
 
         let hasImageXObject = false;
         let hasGraphicsOp = false;
@@ -3680,30 +3948,46 @@ async function parsePdfDocument(arrayBuffer, options = {}) {
         const vecGeo = await extractVectorGeometryFromPage(page);
         const radicals = vecGeo.radicals;
         const hasVecGeo = !!((vecGeo.hBars && vecGeo.hBars.length) || (vecGeo.vBars && vecGeo.vBars.length) || (radicals && radicals.length));
-        const ptEntry = {
+        pageRecords.push({
           pageNum,
-          textLength: pageCharCount,
-          hasGraphics: hasGraphicsOp || hasVecGeo,
+          page,
+          pageW: vp1.width || 595,
+          pageH: vp1.height || 792,
+          origRawItems: rawItems,
+          rawItems,
           hasImageXObject,
+          hasGraphicsOp,
+          hasVecGeo,
+          vecGeo,
+          radicals
+        });
+      }
+
+      // Cross-page repeated header/footer/watermark filtering (preserves origRawItems)
+      filterRepeatedPageBoilerplate(pageRecords);
+
+      for (const rec of pageRecords) {
+        const quality = analyzePageTextQuality(rec.rawItems);
+        const pageCharCount = quality.meaningfulChars;
+        const built = buildPdfPageEntries(rec.pageNum, rec.page, rec.rawItems, rec.vecGeo, rec.radicals);
+        rec.textChunk = built.textChunk;
+        rec.entries = built.entries;
+
+        const ptEntry = {
+          pageNum: rec.pageNum,
+          textLength: pageCharCount,
+          rawTextLength: quality.totalChars,
+          wordCount: quality.wordCount,
+          alnumRatio: Number(quality.alnumRatio.toFixed(3)),
+          hasGraphics: rec.hasGraphicsOp || rec.hasVecGeo,
+          hasImageXObject: rec.hasImageXObject,
           ocrUsed: false,
           ocrError: null
         };
         pageTelemetry.push(ptEntry);
 
-        const built = buildPdfPageEntries(pageNum, page, rawItems, vecGeo, radicals);
-        pageRecords.push({
-          pageNum,
-          page,
-          rawItems,
-          vecGeo,
-          radicals,
-          hasImageXObject,
-          textChunk: built.textChunk,
-          entries: built.entries
-        });
-
-        if (shouldRunOcrForPage(pageCharCount, hasImageXObject, ptEntry.hasGraphics)) {
-          ocrCandidates.push(pageNum);
+        if (shouldRunOcrForPage(pageCharCount, rec.hasImageXObject, ptEntry.hasGraphics, quality)) {
+          ocrCandidates.push(rec.pageNum);
         }
       }
 
@@ -3806,7 +4090,8 @@ async function parsePdfDocument(arrayBuffer, options = {}) {
 
       // Coordinate-based diagram & graphical-option isolation (ONLY crops actual diagrams/structures, NOT full questions!)
       const hasDotQuestions = /^\s*(?:Q(?:uestion)?[\.\s]*)?\d+\.\s+\S/m.test(fullText);
-      if (hasDotQuestions) {
+      const hasParenOrQQuestions = /^\s*(?:\(\d+\)|(?:Question|Q\.?)\s*\d+[\.\)\:\s]|\d+\))\s+\S/im.test(fullText);
+      if (hasDotQuestions || hasParenOrQQuestions) {
         const scale = 1.5;
         const renderedCache = {};
         const getRenderedPage = async (pInfo) => {
@@ -3831,8 +4116,11 @@ async function parsePdfDocument(arrayBuffer, options = {}) {
               continue;
             }
             if (/^[1-4]\)/.test(line.text)) sawOptInCur = true;
-            // Match question start even if a superscript item (like v=-1 in Q43) floated slightly above the line
-            const qm = line.text.match(/^(?:\^\{[^}]+\}\s*)?(?:Q(?:uestion)?[\.\s]*)?(\d+)\.(?:\s+.*)?$/i);
+            // Match question start across 1., Q1., Q.1, Question 1, or (1) (when paper uses paren style)
+            const qm = line.text.match(/^(?:\^\{[^}]+\}\s*)?(?:Question\s+|Q\.)(\d+)\s*(?:[\.\)\:\-]\s*.*|\s+.*)?$/i)
+              || line.text.match(/^(?:\^\{[^}]+\}\s*)?Q(\d+)\s*[\.\)\:\-](?:\s+.*)?$/)
+              || line.text.match(/^(?:\^\{[^}]+\}\s*)?(\d+)\.(?:\s+.*)?$/)
+              || (!hasDotQuestions ? line.text.match(/^(?:\^\{[^}]+\}\s*)?\((\d+)\)\s+\S.*$/) : null);
             if (qm) {
               const qNum = parseInt(qm[1]);
               const lastQ = anchors.length ? anchors[anchors.length - 1].qNum : 0;
@@ -3930,11 +4218,14 @@ async function parsePdfDocument(arrayBuffer, options = {}) {
         }
 
         // Third pass: extract spatial questions (including cross-page continuations, now that ALL pages have topReachY)
+        const anchorOccCount = {};
         for (let pIdx = 0; pIdx < pageDataList.length; pIdx++) {
           const pInfo = pageDataList[pIdx];
           const anchors = pInfo.anchors || [];
           for (let idx = 0; idx < anchors.length; idx++) {
             const cur = anchors[idx];
+            anchorOccCount[cur.qNum] = (anchorOccCount[cur.qNum] || 0) + 1;
+            cur.occKey = `${cur.qNum}#${anchorOccCount[cur.qNum]}`;
             const next = anchors[idx + 1];
             const pdfTopY = cur.topReachY;
             const stopBelowCur = (pInfo.stopY && pInfo.stopY < cur.y) ? (pInfo.stopY + 10) : 42;
@@ -3969,8 +4260,9 @@ async function parsePdfDocument(arrayBuffer, options = {}) {
             }
             if (sp) {
               cur.spatial = sp;
-              spatialQuestionMap[cur.qNum] = sp;
-              questionPageMap[cur.qNum] = pInfo.page;
+              const sk = cur.occKey || cur.qNum;
+              spatialQuestionMap[sk] = sp;
+              questionPageMap[sk] = pInfo.page;
             }
           }
         }
@@ -4008,19 +4300,20 @@ async function parsePdfDocument(arrayBuffer, options = {}) {
             let pdfBottomY = cur.pdfBottomY !== undefined ? cur.pdfBottomY : 42;
 
             // 1. Detect graphical answer options (e.g. Q60 4 chemical structures)
+            const sk = cur.occKey || cur.qNum;
             const gfxOpts = extractGraphicalOptionsFromPage(pInfo.pageItems, canvas, viewport, scale, pdfTopY, pdfBottomY);
             if (gfxOpts && gfxOpts.optImages) {
-              optionCroppedImages[cur.qNum] = gfxOpts.optImages;
+              optionCroppedImages[sk] = gfxOpts.optImages;
               pdfBottomY = Math.max(pdfBottomY, gfxOpts.stemBottomPdf);
             }
 
             // 2. Isolate ONLY non-text diagram/circuit/graph bounding box inside this question
             const optBoxes = cur.spatial ? cur.spatial.optBoxes : [];
             const diagRes = extractDiagramOnlyFromQuestionRegion(pInfo.pageItems, canvas, viewport, scale, pdfTopY, pdfBottomY, optBoxes, idx < anchors.length - 1);
-            if (diagRes && !optionCroppedImages[cur.qNum]) {
+            if (diagRes && !optionCroppedImages[sk]) {
               const diagUrl = typeof diagRes === 'string' ? diagRes : diagRes.dataUrl;
               const diagBox = (diagRes && typeof diagRes === 'object') ? diagRes.box : null;
-              diagramCroppedImages[cur.qNum] = diagUrl;
+              diagramCroppedImages[sk] = diagUrl;
               // Re-extract spatial stem excluding diagram-interior text labels (e.g. Q33 X grid, Q37 circuit labels)
               if (diagBox && cur.spatial) {
                 const spClean = cur.crossPageItems
@@ -4028,7 +4321,7 @@ async function parsePdfDocument(arrayBuffer, options = {}) {
                   : extractSpatialQuestionData(pInfo.pageItems, pdfTopY, pdfBottomY, cur.qNum, pInfo.radicals || [], diagBox, pInfo.vecGeo || null);
                 if (spClean && spClean.stemText) {
                   cur.spatial = spClean;
-                  spatialQuestionMap[cur.qNum] = spClean;
+                  spatialQuestionMap[sk] = spClean;
                 }
               }
             }
@@ -4042,8 +4335,10 @@ async function parsePdfDocument(arrayBuffer, options = {}) {
           .map(k => diagramCroppedImages[k]);
       }
 
-      // If document is a scanned PDF (minimal selectable text and no embedded images), render pages to canvas
-      if (fullText.trim().length < 50 && extractedImages.length === 0) {
+      // If document is a scanned PDF (minimal selectable text or predominantly scanned pages with no parsed questions, and no embedded images), render pages to canvas
+      const scannedRatioFallback = (typeof ocrCandidates !== 'undefined' && Array.isArray(ocrCandidates) && ocrCandidates.length >= Math.max(1, Math.ceil(pdf.numPages * 0.7)))
+        && !/(?:^|\n)\s*(?:Q(?:uestion)?[\.\s]*)?\d+[\.\)]\s+\S/.test(fullText);
+      if ((fullText.trim().length < 50 || scannedRatioFallback) && extractedImages.length === 0) {
         for (let pageNum = 1; pageNum <= Math.min(pdf.numPages, 30); pageNum++) {
           const page = await pdf.getPage(pageNum);
           const viewport = page.getViewport({ scale: 1.5 });
@@ -4236,7 +4531,92 @@ function parseQuestionsFromTextAndImages(text, extractedImages = [], diagramCrop
   let inAnswerKey = false;
   let currentPassage = '';
   let currentSubject = 'General';
+  let currentSection = '';
+  let currentSectionType = 'MCQ';
+  let answerKeySectionType = 'MCQ';
+  const answerKeyBySection = { MCQ: {}, FILL_IN_THE_BLANK: {}, TRUE_FALSE: {} };
+  const fillBlankAnswers = {};
   const hasDotQuestions = /^\s*(?:Q(?:uestion)?[\.\s]*)?\d+\.\s+\S/m.test(text);
+
+  const detectSectionHeader = (line) => {
+    const clean = line.replace(/\s+/g, ' ').trim();
+    if (/^(?:(?:II|III|IV|V|I|[A-D])[\.\)]\s*|Section\s+[A-Z0-9IVX]+[\.\:\-\s]+|Part\s+[A-Z0-9IVX]+[\.\:\-\s]+)?Fill\s+in\s+the\s+blanks?\b/i.test(clean)) {
+      return { section: clean, type: 'FILL_IN_THE_BLANK' };
+    }
+    if (/^(?:(?:II|III|IV|V|I|[A-D])[\.\)]\s*|Section\s+[A-Z0-9IVX]+[\.\:\-\s]+|Part\s+[A-Z0-9IVX]+[\.\:\-\s]+)?True\s*(?:or|\/)\s*False\b/i.test(clean)) {
+      return { section: clean, type: 'TRUE_FALSE' };
+    }
+    if (/^(?:(?:I|II|III|IV|V|[A-D])[\.\)]\s*|Section\s+[A-Z0-9IVX]+[\.\:\-\s]+|Part\s+[A-Z0-9IVX]+[\.\:\-\s]+)?(?:Match(?:ing)?\s+(?:the\s+following|List|Columns?)|Descriptive|Short\s+Answer|Long\s+Answer)\b/i.test(clean)) {
+      const isDesc = /Descriptive|Short\s+Answer|Long\s+Answer/i.test(clean);
+      return { section: clean, type: isDesc ? 'DESCRIPTIVE' : 'MATCHING' };
+    }
+    if (/^(?:(?:I|II|III|IV|V|[A-D])[\.\)]\s*|QUESTION\s+PAPER[^\n]*I[\.\)]\s*|Section\s+[A-Z0-9IVX]+[\.\:\-\s]+|Part\s+[A-Z0-9IVX]+[\.\:\-\s]+)?(?:Multiple\s+Choice\s+Questions|Assertion[\-\s]+Reasoning\s+Questions)\b/i.test(clean)) {
+      return { section: clean, type: 'MCQ' };
+    }
+    if (/^(?:Section|Part)\s+[A-Z0-9IVX]+\b/i.test(clean) && clean.length < 70 && !/\?$/.test(clean)) {
+      return { section: clean, type: 'MCQ' };
+    }
+    if (/^(?:[IVX]{1,4}|[A-Z])[\.\)]\s+[A-Z][A-Za-z\s\-]{4,}$/.test(clean) && clean.length < 65 && !/^(?:True|False|Option|Answer)\b/i.test(clean)) {
+      return { section: clean, type: 'MCQ' };
+    }
+    return null;
+  };
+
+  let lastSeenQNum = 0;
+  const isNonQuestionStart = (numStr, rest, hasPunct = true) => {
+    const r = (rest || '').trim();
+    if (/^(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/i.test(r)) return true;
+    if (!hasPunct && /^(?:m|cm|mm|km|kg|g|mg|s|ms|min|hr|hrs|V|A|J|W|Hz|mol|L|ml|%|deg|rad)\b/.test(r) && !/^A\s+[a-z]{2,}/.test(r)) return true;
+    if (/^[=+\-*/<>^]/.test(r)) return true;
+    if (parseInt(numStr, 10) >= 1900 && parseInt(numStr, 10) <= 2100) return true;
+    return false;
+  };
+
+  const matchQuestionStartLine = (rawLine) => {
+    // Reject lines that are inline numeric option rows ("1) ... 2) ...") or start with lettered options ("A. ...")
+    if (/^[A-Da-d][\.\)]/.test(rawLine)) return null;
+    if (/^(?:.*\s)?1\)\s+\S+.*\s+[2-4]\)\s+\S/.test(rawLine)) return null;
+
+    // 1. Explicit Q-prefixed formats: "Q1.", "Q.1", "Q1)", "Question 1", "Question 1:"
+    let m = rawLine.match(/^(?:Question\s+|Q\.?\s*)(\d{1,3})\s*(?:[\.\)\:\-]\s*|\s+(?=[A-Za-z(\["'“‘]))(.*)$/i);
+    if (m) return { num: parseInt(m[1], 10), text: m[2] || '' };
+
+    // 2. Parenthesized question number "(1) Stem..." (only if not an active option row and followed by question text)
+    m = rawLine.match(/^\((\d{1,3})\)\s+([A-Za-z(\["'“‘\u0370-\u03FF$\\].*)$/);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      const hasOptLike = currentQ && currentSectionType === 'MCQ' && !currentQ.opts_raw && n >= 1 && n <= 4 && currentQ.num !== n - 1;
+      if (!hasOptLike && !isNonQuestionStart(m[1], m[2], true)) return { num: n, text: m[2] };
+    }
+
+    // 3. Standard "1." / "1)" / "1:" formats (rejecting decimals "2.5", ratios "1:2", equations)
+    const allowParenQ = !hasDotQuestions || currentSectionType !== 'MCQ';
+    m = (hasDotQuestions && !allowParenQ)
+      ? rawLine.match(/^(\d{1,3})\.(?!\d)\s*(.*)$/)
+      : rawLine.match(/^(\d{1,3})([\.\)\:])(?!\d)\s*(.*)$/);
+    if (m) {
+      const numStr = m[1];
+      const rest = (hasDotQuestions && !allowParenQ) ? m[2] : m[3];
+      const delim = (hasDotQuestions && !allowParenQ) ? '.' : m[2];
+      const n = parseInt(numStr, 10);
+      if (delim === ':' && !/^\s*[A-Za-z(\["'“‘]/.test(rest)) return null;
+      if (isNonQuestionStart(numStr, rest, true)) return null;
+      if (n >= 1 && n <= 350) return { num: n, text: rest || '' };
+    }
+
+    // 4. Bare sequential number without trailing punctuation (e.g. "70 What is Atal Pension Yojana (APY)?")
+    m = rawLine.match(/^(\d{1,3})\s+([A-Z][A-Za-z(\["'“‘].{10,})$/);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      const rest = m[2];
+      const expectedNext = currentQ ? currentQ.num + 1 : (lastSeenQNum > 0 ? lastSeenQNum + 1 : -1);
+      const prevReady = !currentQ || currentQ.opts_raw !== '' || currentSectionType !== 'MCQ';
+      if (n >= 1 && n <= 350 && n === expectedNext && prevReady && !isNonQuestionStart(m[1], rest, false)) {
+        return { num: n, text: rest };
+      }
+    }
+    return null;
+  };
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i].trim();
@@ -4251,9 +4631,30 @@ function parseQuestionsFromTextAndImages(text, extractedImages = [], diagramCrop
       continue;
     }
 
+    const inlineAnsMatch = !inAnswerKey && currentQ && rawLine.match(/^(?:Ans(?:wer)?|Correct(?:\s*Answer)?|Key)\s*[\:\-]\s*\(?([A-Da-d0-4])\)?/i);
+    if (inlineAnsMatch) {
+      const val = inlineAnsMatch[1].toUpperCase();
+      currentQ.ans = isNaN(val) ? Math.max(0, val.charCodeAt(0) - 65) : parseInt(val);
+      continue;
+    }
+
+    const secHdr = detectSectionHeader(rawLine);
+    if (secHdr) {
+      if (inAnswerKey) {
+        answerKeySectionType = secHdr.type;
+        continue;
+      }
+      if (currentQ) { finalizeQuestion(currentQ, questions); currentQ = null; }
+      currentSection = secHdr.section;
+      currentSectionType = secHdr.type;
+      qCounter = 1;
+      continue;
+    }
+
     const isDenseKeyLine = /^(?:Q(?:uestion)?[\.\s]*)?\d+\)\s*[A-Da-d1-4](?:\s+\d+\)\s*[A-Da-d1-4]){2,}/.test(rawLine);
     if (/^(?:KEYS|Answer\s*Key|Answers?|Solutions?)\b/i.test(rawLine) || isDenseKeyLine) {
       inAnswerKey = true;
+      answerKeySectionType = 'MCQ';
       if (currentQ) { finalizeQuestion(currentQ, questions); currentQ = null; }
       if (!isDenseKeyLine) continue;
     }
@@ -4263,6 +4664,21 @@ function parseQuestionsFromTextAndImages(text, extractedImages = [], diagramCrop
       if (/^(?:SR\s+)?(?:MATHS|MATHEMATICS|PHYSICS|CHEMISTRY|BIOLOGY|BOTANY|ZOOLOGY)\b/i.test(rawLine)) {
         inAnswerKey = false;
         continue;
+      }
+      if (answerKeySectionType === 'FILL_IN_THE_BLANK') {
+        const fbMatch = rawLine.match(/^(\d+)[\.\)]\s*(.+)$/);
+        if (fbMatch) {
+          fillBlankAnswers[parseInt(fbMatch[1], 10)] = fbMatch[2].trim();
+          continue;
+        }
+      }
+      if (answerKeySectionType === 'TRUE_FALSE') {
+        const tfMatch = rawLine.match(/^(\d+)[\.\)]\s*(T\b|True\b|F\b|False\b)/i);
+        if (tfMatch) {
+          const isT = /^t/i.test(tfMatch[2]);
+          answerKeyBySection.TRUE_FALSE[parseInt(tfMatch[1], 10)] = isT ? 'A' : 'B';
+          continue;
+        }
       }
       const isKeyWithText = /^(?:Q(?:uestion)?[\.\s]*)?\d+\.\s+\(?[A-Da-d1-4]\)?[\.\)\s]/.test(rawLine);
       if (!isKeyWithText && /^(?:Q(?:uestion)?[\.\s]*)?\d+\.\s+[A-Za-z(]/.test(rawLine) && rawLine.length > 30) {
@@ -4275,22 +4691,23 @@ function parseQuestionsFromTextAndImages(text, extractedImages = [], diagramCrop
             const val = akm[2].toUpperCase();
             if (val === '4') sawNumericKey4 = true;
             if (val === '0') sawNumericKey0 = true;
-            rawAnswerKeyMap[qNum] = val;
+            if (answerKeySectionType === 'MCQ') rawAnswerKeyMap[qNum] = val;
+            answerKeyBySection[answerKeySectionType][qNum] = val;
           });
         }
         continue;
       }
     }
 
-    // Detect numeric options like "1) 36 2) 25 3) 49 4) 16" or "1. opt1 2) opt2..." or "3. opt3" after "1)/2)" when inside a question
+    // Detect numeric options like "1) 36 2) 25 3) 49 4) 16" or "1. opt1 2) opt2..." or "3. opt3" after "1)/2)" when inside an MCQ question
+    const hasLetterOptsAlready = !!(currentQ && /(?:^|\s)(?:\([A-Da-d]\)|[A-Da-d][\.\:\)])\s+\S/.test(currentQ.opts_raw || ''));
     const dotOptNumMatch = rawLine.match(/^([2-4])\.\s+\S/);
-    const isContinuationDotOption = !!(dotOptNumMatch && currentQ && currentQ.opts_raw !== '' && parseInt(dotOptNumMatch[1]) !== (currentQ.num + 1));
-    const isNumericOptionLine = currentQ && (
+    const isContinuationDotOption = !!(dotOptNumMatch && currentQ && currentSectionType === 'MCQ' && currentQ.opts_raw !== '' && !hasLetterOptsAlready && parseInt(dotOptNumMatch[1]) !== (currentQ.num + 1));
+    const isNumericOptionLine = currentQ && currentSectionType === 'MCQ' && !hasLetterOptsAlready && (
       (/^[1-4]\)\s*/.test(rawLine) && (
         hasDotQuestions ||
-        /(?:^|\s)[2-4]\)\s*/.test(rawLine) ||
-        currentQ.opts_raw !== '' ||
-        currentQ.num > 4
+        /\s+[2-4]\)\s*/.test(rawLine) ||
+        /^[1-4]\)\s*/.test((currentQ.opts_raw || '').trim())
       )) ||
       (/^[1-4][\.\)]\s+\S+.*\s+[2-4][\.\)]\s*\S*/.test(rawLine)) ||
       isContinuationDotOption
@@ -4302,13 +4719,12 @@ function parseQuestionsFromTextAndImages(text, extractedImages = [], diagramCrop
       continue;
     }
 
-    const qMatch = hasDotQuestions
-      ? (!/\s[2-4]\)/.test(rawLine) ? rawLine.match(/^(?:Q(?:uestion)?[\.\s]*)?(\d+)\.\s*(.*)$/i) : null)
-      : rawLine.match(/^(?:Q(?:uestion)?[\.\s]*)?(\d+)[\.\:\)\\\/\-]\s*(.*)$/i);
-    if (qMatch && !/^[A-Da-d][\.\)]/.test(rawLine)) {
+    const qMatch = matchQuestionStartLine(rawLine);
+    if (qMatch) {
       if (currentQ) { finalizeQuestion(currentQ, questions); currentQ = null; }
-      const parsedNum = parseInt(qMatch[1]);
-      let qText = qMatch[2] ? qMatch[2].replace(/^\.+/, '').trim() : '';
+      const parsedNum = qMatch.num;
+      let qText = qMatch.text ? qMatch.text.replace(/^\.+/, '').trim() : '';
+      lastSeenQNum = (!isNaN(parsedNum) && parsedNum > 0) ? parsedNum : lastSeenQNum;
       currentQ = {
         num: (!isNaN(parsedNum) && parsedNum > 0) ? parsedNum : qCounter++,
         q: qText,
@@ -4318,6 +4734,8 @@ function parseQuestionsFromTextAndImages(text, extractedImages = [], diagramCrop
         marks: 1.0,
         explanation: '',
         topic: currentSubject,
+        section: currentSection,
+        questionType: currentSectionType,
         passage: currentPassage
       };
       if (!isNaN(parsedNum) && parsedNum >= qCounter) qCounter = parsedNum + 1;
@@ -4338,7 +4756,7 @@ function parseQuestionsFromTextAndImages(text, extractedImages = [], diagramCrop
     }
 
     if (currentQ) {
-      if (/(?:^|\s)[A-Da-d][\.\:\)]/.test(rawLine) || (hasDotQuestions && /(?:^|\s)[1-4]\)/.test(rawLine)) || currentQ.opts_raw) {
+      if (/(?:^|\s)(?:\([A-Da-d]\)|[A-Da-d][\.\:\)])\s+\S/.test(rawLine) || (hasDotQuestions && /(?:^|\s)[1-4]\)/.test(rawLine)) || currentQ.opts_raw) {
         if (/(?:^|\s)[1-4]\)/.test(rawLine)) usesNumericOptions = true;
         currentQ.opts_raw += ' ' + rawLine;
       } else {
@@ -4362,14 +4780,26 @@ function parseQuestionsFromTextAndImages(text, extractedImages = [], diagramCrop
     }
   });
 
+  const qOccCount = {};
   questions.forEach(q => {
-    if (answerKeyMap[q.num] !== undefined) {
+    qOccCount[q.num] = (qOccCount[q.num] || 0) + 1;
+    const occKey = `${q.num}#${qOccCount[q.num]}`;
+    q._occKey = occKey;
+    const qType = q.questionType || 'MCQ';
+    const secKeyMap = answerKeyBySection[qType];
+    if (qType === 'FILL_IN_THE_BLANK' && fillBlankAnswers[q.num] !== undefined) {
+      q.correct_text = fillBlankAnswers[q.num];
+      q.explanation = q.explanation || ('Answer: ' + fillBlankAnswers[q.num]);
+    } else if (secKeyMap && secKeyMap[q.num] !== undefined) {
+      const sv = secKeyMap[q.num];
+      q.ans = isNaN(sv) ? Math.max(0, sv.charCodeAt(0) - 65) : (oneIndexedKeys ? Math.max(0, parseInt(sv) - 1) : Math.max(0, parseInt(sv)));
+    } else if (answerKeyMap[q.num] !== undefined && qType === 'MCQ') {
       q.ans = answerKeyMap[q.num];
     }
-    if (questionSourcePages && questionSourcePages[q.num]) {
-      q.sourcePages = questionSourcePages[q.num];
+    if (questionSourcePages && (questionSourcePages[occKey] || questionSourcePages[q.num])) {
+      q.sourcePages = questionSourcePages[occKey] || questionSourcePages[q.num];
     }
-    const spatial = spatialQuestionMap && spatialQuestionMap[q.num];
+    const spatial = spatialQuestionMap && (spatialQuestionMap[occKey] || spatialQuestionMap[q.num]);
     if (spatial) {
       if (spatial.stemText && spatial.stemText.length > 5) q.q = spatial.stemText;
       if (Array.isArray(spatial.opts) && spatial.opts.length === 4 && spatial.opts.every(o => o && o.trim().length > 0)) {
@@ -4410,11 +4840,13 @@ function parseQuestionsFromTextAndImages(text, extractedImages = [], diagramCrop
     }
 
     // Attach ONLY isolated diagram/circuit/graph bounding boxes (never full-question images)
-    if (diagramCroppedImages && diagramCroppedImages[q.num]) {
-      q.image = diagramCroppedImages[q.num];
+    const diagImg = diagramCroppedImages && (diagramCroppedImages[occKey] || diagramCroppedImages[q.num]);
+    const optImgs = optionCroppedImages && (optionCroppedImages[occKey] || optionCroppedImages[q.num]);
+    if (diagImg) {
+      q.image = diagImg;
     }
-    if (optionCroppedImages && optionCroppedImages[q.num] && optionCroppedImages[q.num].length === 4) {
-      q.optionImages = optionCroppedImages[q.num];
+    if (optImgs && optImgs.length === 4) {
+      q.optionImages = optImgs;
       q.opts = ['Option 1', 'Option 2', 'Option 3', 'Option 4'];
     }
   });
@@ -4489,8 +4921,8 @@ async function applyAutomaticVisualFallback(questions, spatialQuestionMap, quest
 
   for (const q of questions) {
     if (!q || !q.uncertainty || !q.uncertainty.needsVisualFallback) continue;
-    const sp = spatialQuestionMap && spatialQuestionMap[q.num];
-    const page = questionPageMap && questionPageMap[q.num];
+    const sp = spatialQuestionMap && ((q._occKey && spatialQuestionMap[q._occKey]) || spatialQuestionMap[q.num]);
+    const page = questionPageMap && ((q._occKey && questionPageMap[q._occKey]) || questionPageMap[q.num]);
     if (!sp || !page) continue;
 
     const critSignals = q.uncertainty.signals.filter(s => s.severity === 'CRITICAL');
@@ -4632,9 +5064,11 @@ function evaluateQuestionUncertainty(q, context) {
     addSig('scanned_page_fallback', 'WARNING', 'Question uses full-page scanned image fallback', 'stem');
   }
 
-  // 8. Missing or incomplete answer options
+  // 8. Missing or incomplete answer options (respect TRUE_FALSE 2 options, FILL_IN_THE_BLANK, DESCRIPTIVE, MATCHING)
   if (q && q.type !== 'blank' && !hasOptImgs) {
-    if (opts.length < 2) {
+    if (q.questionType === 'FILL_IN_THE_BLANK' || q.questionType === 'DESCRIPTIVE') {
+      addSig(q.questionType.toLowerCase(), 'INFO', `${q.questionType.replace(/_/g, ' ')} question`, 'options');
+    } else if (opts.length < 2) {
       addSig('missing_options', 'CRITICAL', `Only ${opts.length} option(s) extracted`, 'options');
     } else if (opts.length < 4) {
       const isTrueFalse = opts.length === 2 && /^(true|false)$/i.test((opts[0] || '').trim()) && /^(true|false)$/i.test((opts[1] || '').trim());
@@ -4713,24 +5147,33 @@ function evaluateQuestionUncertainty(q, context) {
 
 function evaluateExtractionUncertainty(questions, pageTelemetry = []) {
   const qs = Array.isArray(questions) ? questions : [];
-  const seen = new Set();
+  const seenPerSection = new Set();
   const duplicateNums = new Set();
-  const nums = [];
+  const secBuckets = {};
   qs.forEach(q => {
     if (typeof q.num === 'number' && !isNaN(q.num)) {
-      nums.push(q.num);
-      if (seen.has(q.num)) duplicateNums.add(q.num);
-      seen.add(q.num);
+      const secName = String(q.section || q.questionType || q.topic || '');
+      const secKey = `${secName}|${q.num}`;
+      if (seenPerSection.has(secKey)) duplicateNums.add(q.num);
+      seenPerSection.add(secKey);
+      if (!secBuckets[secName]) secBuckets[secName] = [];
+      secBuckets[secName].push(q.num);
     }
   });
-  const maxNum = nums.length ? Math.max(...nums) : 0;
   const sequenceGaps = [];
   const gapNeighbors = new Set();
-  for (let i = 1; i <= maxNum; i++) {
-    if (!seen.has(i)) {
-      sequenceGaps.push(i);
-      gapNeighbors.add(i - 1);
-      gapNeighbors.add(i + 1);
+  for (const secName of Object.keys(secBuckets)) {
+    const arr = secBuckets[secName];
+    const minNum = Math.min(...arr);
+    const maxNum = Math.max(...arr);
+    const secSet = new Set(arr);
+    // Do not assume paper starts at 1; check continuity within [minNum .. maxNum] of each section
+    for (let i = minNum; i <= maxNum; i++) {
+      if (!secSet.has(i)) {
+        sequenceGaps.push(i);
+        gapNeighbors.add(i - 1);
+        gapNeighbors.add(i + 1);
+      }
     }
   }
   const lowDensityPages = (pageTelemetry || []).filter(p => p.textLength < 120).map(p => p.pageNum);
@@ -4891,37 +5334,69 @@ function buildStructuredQuestion(q) {
 function finalizeQuestion(qObj, questionsList) {
   if (qObj.opts_raw) {
     const raw = qObj.opts_raw.trim();
-    // Match explicit 1) 2) 3) 4) markers (or 3. 4. continuations after 1)) even if an option slot is empty on that line
-    const numMatches = [...raw.matchAll(/(?:^|[\s\|\]S])([1-4])[\)\.]\s*/g)].filter((m, idx, arr) => {
-      // Keep ')' always; keep '.' only if it's at a plausible option boundary (not a decimal like "2.5")
-      if (raw[m.index + m[0].indexOf(m[1]) + 1] === ')') return true;
-      const num = parseInt(m[1]);
-      return idx > 0 && num >= 2 && num <= 4;
-    });
-    if (numMatches.length >= 2) {
-      const slots = ['', '', '', ''];
-      for (let i = 0; i < numMatches.length; i++) {
-        const slotIdx = parseInt(numMatches[i][1]) - 1;
-        const start = numMatches[i].index + numMatches[i][0].length;
-        const end = (i + 1 < numMatches.length) ? numMatches[i + 1].index : raw.length;
+    // 1. Check explicit lettered options first (a:/b:/c:/d:, a)/b)/c)/d), (a)..(d), A./B./C./D.) requiring space after marker
+    const letMatches = [...raw.matchAll(/(?:^|\s)(?:\(([A-Da-d])\)|([A-Da-d])[\.\:\)])\s+(?=\S)/g)];
+    if (letMatches.length >= 2) {
+      const letSlots = ['', '', '', ''];
+      for (let i = 0; i < letMatches.length; i++) {
+        const ch = (letMatches[i][1] || letMatches[i][2] || '').toLowerCase();
+        const slotIdx = ch.charCodeAt(0) - 97;
+        const start = letMatches[i].index + letMatches[i][0].length;
+        const end = (i + 1 < letMatches.length) ? letMatches[i + 1].index : raw.length;
         const val = raw.slice(start, end).trim();
-        if (slotIdx >= 0 && slotIdx < 4 && !slots[slotIdx]) {
-          slots[slotIdx] = val || ('Option ' + (slotIdx + 1));
+        if (slotIdx >= 0 && slotIdx < 4 && !letSlots[slotIdx]) {
+          letSlots[slotIdx] = val || ('Option ' + (slotIdx + 1));
         }
       }
-      if (slots.filter(Boolean).length >= 2) {
-        qObj.opts = slots.map((s, idx) => s || ('Option ' + (idx + 1)));
+      const filledCount = letSlots.filter(Boolean).length;
+      if (filledCount === 2 && !letSlots[2] && !letSlots[3] && (qObj.questionType === 'TRUE_FALSE' || (/^(true|false)$/i.test(letSlots[0]) && /^(true|false)$/i.test(letSlots[1])))) {
+        qObj.opts = [letSlots[0], letSlots[1]];
+      } else if (filledCount >= 2) {
+        qObj.opts = letSlots.map((s, idx) => s || ('Option ' + (idx + 1)));
+      }
+    }
+    // 2. Match explicit 1) 2) 3) 4) markers (or 3. 4. continuations after 1)) even if an option slot is empty on that line
+    if (!qObj.opts || qObj.opts.length < 2) {
+      const numMatches = [...raw.matchAll(/(?:^|[\s\|\]S])([1-4])[\)\.]\s*/g)].filter((m, idx, arr) => {
+        // Keep ')' always; keep '.' only if it's at a plausible option boundary (not a decimal like "2.5")
+        if (raw[m.index + m[0].indexOf(m[1]) + 1] === ')') return true;
+        const num = parseInt(m[1]);
+        return idx > 0 && num >= 2 && num <= 4;
+      });
+      if (numMatches.length >= 2) {
+        const slots = ['', '', '', ''];
+        for (let i = 0; i < numMatches.length; i++) {
+          const slotIdx = parseInt(numMatches[i][1]) - 1;
+          const start = numMatches[i].index + numMatches[i][0].length;
+          const end = (i + 1 < numMatches.length) ? numMatches[i + 1].index : raw.length;
+          const val = raw.slice(start, end).trim();
+          if (slotIdx >= 0 && slotIdx < 4 && !slots[slotIdx]) {
+            slots[slotIdx] = val || ('Option ' + (slotIdx + 1));
+          }
+        }
+        if (slots.filter(Boolean).length >= 2) {
+          qObj.opts = slots.map((s, idx) => s || ('Option ' + (idx + 1)));
+        }
       }
     }
     if (!qObj.opts || qObj.opts.length < 2) {
-      const parts = raw.split(/(?:^|\s)(?:[A-Da-d1-4])[\.\:\)]\s*/).map(s => s.trim()).filter(Boolean);
+      const parts = raw.split(/(?:^|\s)(?:[A-Da-d1-4][\.\)]|[A-Da-d]:)\s+/).map(s => s.trim()).filter(Boolean);
       if (parts.length >= 2) {
         qObj.opts = parts.slice(0, 4);
       }
     }
   }
   if (!qObj.opts || qObj.opts.length === 0) {
-    qObj.opts = ['Option 1', 'Option 2', 'Option 3', 'Option 4'];
+    if (qObj.questionType === 'TRUE_FALSE') {
+      qObj.opts = ['True', 'False'];
+    } else if (qObj.questionType === 'FILL_IN_THE_BLANK' || qObj.questionType === 'DESCRIPTIVE') {
+      qObj.opts = [];
+    } else {
+      qObj.opts = ['Option 1', 'Option 2', 'Option 3', 'Option 4'];
+    }
+  }
+  if (qObj.q) {
+    qObj.q = qObj.q.replace(/\s*(?:II|III|IV)\.\s*$/, '').trim();
   }
   delete qObj.opts_raw;
   questionsList.push(qObj);
