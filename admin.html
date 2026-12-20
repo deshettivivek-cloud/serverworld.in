@@ -2961,7 +2961,7 @@ function extractSpatialQuestionData(pageItems, yTop, yBottom, qNum, radicals = [
       (/\b(?:is|are|be|will|would|can|may|shall|then|equal|between|from|along|of|the|which|about|whose|where|if|at|in|on|to|by|for|with|and|or|as|that|this|given|find|moved|speed|formula|reason|assertion)\b/i.test(lnText) && lnText.length >= 8);
     ln.isStemProse = isStemProse;
     if (isStemProse) {
-      const stemHBars = (hBars || []).filter(b => b.y >= ln.y - 4.0 && b.y <= ln.y + 6.0);
+      const stemHBars = (hBars || []).filter(b => b.y >= ln.y - 4.0 && b.y <= ln.y + 8.0);
       const denomBelowY = stemHBars.length
         ? qItems.filter(it =>
             it.y > topRowY + 4.0 &&
@@ -3043,6 +3043,12 @@ function extractSpatialQuestionData(pageItems, yTop, yBottom, qNum, radicals = [
     const bandYs = [];
     for (const pa of proseAnchors) {
       if (!bandYs.some(by => Math.abs(by - pa.y) <= 11)) bandYs.push(pa.y);
+    }
+    // Also detect wrapped stem lines that start with math/fractions and have prose words further right (>18pt from existing bands)
+    for (const it of sSorted) {
+      if ((it.h || 11) >= 9.5 && /[a-z]{2,}/i.test(it.str || '') && !bandYs.some(by => Math.abs(by - it.y) <= 18)) {
+        bandYs.push(it.y);
+      }
     }
     bandYs.sort((a, b) => b - a);
     if (bandYs.length >= 1) {
