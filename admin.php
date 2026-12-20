@@ -2232,7 +2232,10 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
           <?php endforeach; ?>
         </select>
         <input type="text" id="resultSearchInput" placeholder="Search by Candidate or Roll..." class="search-input" onkeyup="filterResultsTable()">
-        <a href="clear.php" onclick="return confirm('Clear all results history?')" style="color:#ef4444;font-size:12px;font-weight:600;text-decoration:none;padding:6px 10px;border:1px solid #fecaca;border-radius:6px">Clear History</a>
+        <form method="post" action="clear.php" style="display:inline" onsubmit="return confirm('Clear all results history?')">
+          <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($swFormCsrfToken, ENT_QUOTES, 'UTF-8') ?>">
+          <button type="submit" style="background:none;color:#ef4444;font-size:12px;font-weight:600;padding:6px 10px;border:1px solid #fecaca;border-radius:6px;cursor:pointer">Clear History</button>
+        </form>
       </div>
     </div>
     <div style="overflow-x:auto">

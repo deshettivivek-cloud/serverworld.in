@@ -351,14 +351,8 @@ body{
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="supabase_client.js"></script>
 <script>
-let profiles = JSON.parse(localStorage.getItem('sw_profiles') || '[]');
-
-// Fetch latest profiles from Supabase cloud on load
-if (typeof dbGetProfiles === 'function') {
-  dbGetProfiles().then(data => {
-    if (data && data.length > 0) profiles = data;
-  }).catch(() => {});
-}
+// Candidate authentication uses server-side PHP (exam_api.php) or Supabase Edge Function (candidate-login).
+// Never fetch or cache candidate password lists in the browser.
 
 // Set current date in top bar
 try {
@@ -391,17 +385,6 @@ document.getElementById('password').addEventListener('keydown', function(e){
     login();
   }
 });
-
-// Sync profiles from backend
-fetch('profiles.json?t=' + Date.now())
-  .then(r => r.json())
-  .then(data => {
-    if(Array.isArray(data)){
-      profiles = data;
-      localStorage.setItem('sw_profiles', JSON.stringify(data));
-    }
-  })
-  .catch(()=>{});
 
 function showAlert(msg, type){
   let el = document.getElementById('alertBox');
@@ -449,33 +432,25 @@ async function login(){
     }
   } catch (e) {}
 
-  // 2. Fallback for static Vercel/Supabase hosting (when exam_api.php is unavailable)
+  // 2. Fallback for static Vercel/Supabase hosting (Edge Function candidate-login; never reads raw profiles)
   try {
-    if (typeof dbGetProfiles === 'function') {
-      let cloudProfiles = await dbGetProfiles();
-      if (cloudProfiles && cloudProfiles.length > 0) profiles = cloudProfiles;
-    } else {
-      let r = await fetch('profiles.json?t=' + Date.now());
-      if(r.ok){
-        let data = await r.json();
-        if(Array.isArray(data)) profiles = data;
+    if (typeof dbCandidateLogin === 'function') {
+      const sbLogin = await dbCandidateLogin(u, p);
+      if (sbLogin && sbLogin.success && sbLogin.profile) {
+        const { password: _pw, password_hash: _ph, ...safeProf } = sbLogin.profile;
+        localStorage.setItem('sw_active_profile', JSON.stringify(safeProf));
+        localStorage.setItem('sw_logged_in', 'student');
+        showAlert('Credentials verified. Redirecting to examination portal...', 'success');
+        setTimeout(() => location.href = 'candidate_portal.html', 500);
+        return;
+      } else if (sbLogin && !sbLogin.backendUnavailable) {
+        showAlert(sbLogin.error || 'Invalid Roll Number or Password. Only administrator-registered candidates are authorized.', 'error');
+        return;
       }
     }
-  } catch(e){}
+  } catch (e) {}
 
-  let found = profiles.find(pr => (pr.username === u || pr.roll === u) && pr.password === p);
-  if(!found){
-    found = profiles.find(pr => (pr.username?.toLowerCase() === u.toLowerCase() || pr.roll?.toLowerCase() === u.toLowerCase()) && pr.password === p);
-  }
-
-  if(found){
-    localStorage.setItem('sw_active_profile', JSON.stringify(found));
-    localStorage.setItem('sw_logged_in', 'student');
-    showAlert('Credentials verified. Redirecting to examination portal...', 'success');
-    setTimeout(() => location.href = 'candidate_portal.html', 500);
-  } else {
-    showAlert('Invalid Roll Number or Password. Only administrator-registered candidates are authorized.', 'error');
-  }
+  showAlert('Invalid Roll Number or Password, or authentication service is currently unavailable.', 'error');
 }
 
 function demoLogin(){

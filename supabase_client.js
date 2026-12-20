@@ -1,4 +1,4 @@
-// Server World - Supabase Cloud Synchronization Layer
+// Server World - Supabase Edge Function & Cloud Synchronization Layer
 const SUPABASE_URL = 'https://twzjornmyouhwiyhqdol.supabase.co';
 const SUPABASE_ANON_KEY = 'sb_publishable_ws4prTv9Gics_fZ1N5TxJw_RkaN3sEU';
 
@@ -11,54 +11,87 @@ try {
   console.warn('Supabase init error:', e);
 }
 
-// ==================== ADMIN SETTINGS / PASSWORD ====================
-async function dbGetAdminPassword() {
+const SW_ADMIN_TOKEN_KEY = 'sw_admin_token';
+const SW_CANDIDATE_TOKEN_KEY = 'sw_candidate_token';
+
+function swGetSessionToken(tokenKey) {
   try {
-    if (!supabaseClient) return localStorage.getItem('sw_admin_pass') || 'admin123';
-    const { data, error } = await supabaseClient
-      .from('admin_settings')
-      .select('value')
-      .eq('key', 'admin_password')
-      .single();
-    if (data && data.value) {
-      localStorage.setItem('sw_admin_pass', data.value);
-      return data.value;
-    }
+    return (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(tokenKey) : '') || '';
   } catch (e) {
-    console.warn('Error fetching admin password:', e);
+    return '';
   }
-  return localStorage.getItem('sw_admin_pass') || 'admin123';
+}
+
+function swSetSessionToken(tokenKey, token) {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    if (token) sessionStorage.setItem(tokenKey, token);
+    else sessionStorage.removeItem(tokenKey);
+  } catch (e) {}
+}
+
+async function swInvokeEdge(fnName, body = {}, tokenKey = null) {
+  if (!supabaseClient || !supabaseClient.functions || typeof supabaseClient.functions.invoke !== 'function') {
+    return { success: false, backendUnavailable: true, error: 'Supabase Edge Functions client unavailable.' };
+  }
+  const headers = {};
+  if (tokenKey) {
+    const tok = swGetSessionToken(tokenKey);
+    if (!tok) {
+      return { success: false, unauthorized: true, status: 401, error: 'Authentication required.' };
+    }
+    headers['x-sw-token'] = tok;
+  }
+  try {
+    const { data, error } = await supabaseClient.functions.invoke(fnName, {
+      body: body || {},
+      headers
+    });
+    if (error) {
+      const status = (error.context && error.context.status) || error.status || 0;
+      if (status === 401 || status === 403) {
+        if (tokenKey && status === 401) swSetSessionToken(tokenKey, '');
+        return { success: false, unauthorized: true, status, error: (data && data.error) || error.message || 'Session expired or unauthorized.' };
+      }
+      if (data && typeof data.success === 'boolean') return data;
+      return { success: false, backendUnavailable: status === 404 || status === 0, status, error: error.message || 'Edge Function error.' };
+    }
+    if (data && typeof data.success === 'boolean') {
+      return data;
+    }
+    return { success: false, backendUnavailable: true, error: 'Invalid Edge Function response.' };
+  } catch (e) {
+    return { success: false, backendUnavailable: true, error: (e && e.message) ? e.message : 'Network error.' };
+  }
+}
+
+// ==================== ADMIN AUTHENTICATION ====================
+async function dbAdminLogin(password) {
+  const res = await swInvokeEdge('admin-login', { password: String(password || '').trim() }, null);
+  if (res && res.success && res.token) {
+    swSetSessionToken(SW_ADMIN_TOKEN_KEY, res.token);
+    return { success: true, token: res.token, expiresAt: res.expiresAt };
+  }
+  return res || { success: false, error: 'Invalid administrator credentials.' };
 }
 
 async function dbVerifyAdminPassword(pass) {
-  try {
-    if (supabaseClient) {
+  const res = await dbAdminLogin(pass);
+  if (res && res.success) return true;
+  if (res && res.backendUnavailable && supabaseClient) {
+    try {
       const { data, error } = await supabaseClient.rpc('verify_admin_password', { p_pass: pass });
-      if (!error && typeof data === 'boolean') {
-        return data;
-      }
-    }
-  } catch (e) {
-    console.warn('Error verifying admin password via RPC:', e);
+      if (!error && typeof data === 'boolean') return data;
+    } catch (e) {}
   }
-  const stored = await dbGetAdminPassword();
-  return pass === stored;
+  return false;
 }
 
-async function dbSetAdminPassword(newPassword) {
-  localStorage.setItem('sw_admin_pass', newPassword);
-  try {
-    if (supabaseClient) {
-      await supabaseClient
-        .from('admin_settings')
-        .upsert({ key: 'admin_password', value: newPassword, updated_at: new Date().toISOString() });
-    }
-  } catch (e) {
-    console.warn('Error saving admin password:', e);
-  }
+function dbAdminLogout() {
+  swSetSessionToken(SW_ADMIN_TOKEN_KEY, '');
 }
 
-// ==================== COURSES ====================
+// ==================== COURSES (Public/Catalog Metadata) ====================
 async function dbGetCourses() {
   try {
     if (supabaseClient) {
@@ -97,34 +130,39 @@ async function dbDeleteCourse(id) {
   }
 }
 
-// ==================== EXAMS ====================
-async function dbGetExams() {
-  try {
-    if (supabaseClient) {
-      const { data, error } = await supabaseClient
-        .from('exams')
-        .select('*')
-        .order('id', { ascending: false });
-      if (!error && Array.isArray(data)) {
-        // Map database column names to local camelCase if needed
-        const mapped = data.map(e => ({
-          ...e,
-          testType: e.test_type || e.testType || 'live',
-          accessCode: e.access_code || e.accessCode || '',
-          maxMarks: e.max_marks || e.maxMarks || 100,
-          result_visibility: e.result_visibility || 'immediate',
-          certificateThreshold: e.certificate_threshold || e.certificateThreshold || 85,
-          paperType: e.paper_type || e.paperType || 'interactive',
-          questions: e.questions || []
-        }));
-        try { localStorage.setItem('sw_exams', JSON.stringify(mapped)); } catch (lsErr) { console.warn('sw_exams localStorage quota exceeded'); }
-        return mapped;
-      }
+// ==================== EXAMS (Admin Edge Functions + Candidate Stripping) ====================
+function swStripExamAnswers(exams) {
+  if (!Array.isArray(exams)) return [];
+  return exams.map(ex => {
+    if (!ex || typeof ex !== 'object') return ex;
+    const copy = { ...ex };
+    if (Array.isArray(copy.questions)) {
+      copy.questions = copy.questions.map(q => {
+        if (!q || typeof q !== 'object') return q;
+        const qCopy = { ...q };
+        delete qCopy.ans;
+        delete qCopy.correct_answer;
+        delete qCopy.correct_text;
+        delete qCopy.explanation;
+        return qCopy;
+      });
     }
-  } catch (e) {
-    console.warn('Error fetching exams from cloud:', e);
+    return copy;
+  });
+}
+
+async function dbGetExams(options = {}) {
+  const stripAnswers = !!(options && options.stripAnswers) || (typeof window !== 'undefined' && window.SW_CANDIDATE_PORTAL === true);
+  if (stripAnswers) {
+    const candRes = await dbCandidateListExams();
+    return (candRes && candRes.success && Array.isArray(candRes.exams)) ? candRes.exams : [];
   }
-  return JSON.parse(localStorage.getItem('sw_exams') || '[]');
+  const res = await swInvokeEdge('admin-list-exams', {}, SW_ADMIN_TOKEN_KEY);
+  if (res && res.success && Array.isArray(res.exams)) {
+    try { localStorage.setItem('sw_exams', JSON.stringify(res.exams)); } catch (lsErr) {}
+    return res.exams;
+  }
+  return [];
 }
 
 async function dbUploadExamAsset(examId, dataUrl, filenameHint) {
@@ -161,170 +199,107 @@ async function dbUploadExamAsset(examId, dataUrl, filenameHint) {
 }
 
 async function dbSaveExam(exam) {
-  try {
-    if (supabaseClient) {
-      const dbRow = {
-        id: exam.id,
-        title: exam.title,
-        category: exam.category,
-        test_type: exam.testType || 'live',
-        access_code: exam.accessCode || '',
-        duration: exam.duration || 15,
-        max_marks: exam.maxMarks || 100,
-        result_visibility: exam.result_visibility || 'immediate',
-        certificate_threshold: exam.certificateThreshold || 85,
-        single_attempt: exam.single_attempt !== false,
-        paper_type: exam.paperType || 'interactive',
-        status: exam.status || 'LIVE',
-        questions: exam.questions || []
-      };
-      const { error } = await supabaseClient.from('exams').upsert(dbRow);
-      if (error) {
-        console.error('Supabase dbSaveExam error:', error);
-        return { error };
-      }
-      return { success: true };
-    }
-  } catch (e) {
-    console.warn('Error saving exam to cloud:', e);
-    return { error: e };
-  }
-  return { success: true };
+  const res = await swInvokeEdge('admin-save-exam', { exam }, SW_ADMIN_TOKEN_KEY);
+  if (res && res.success) return { success: true, exam: res.exam };
+  return { error: { message: (res && res.error) || 'Failed to save exam.' }, unauthorized: !!(res && res.unauthorized) };
 }
 
 async function dbDeleteExam(id) {
-  try {
-    if (supabaseClient) {
-      await supabaseClient.from('exams').delete().eq('id', id);
-    }
-  } catch (e) {
-    console.warn('Error deleting exam from cloud:', e);
-  }
+  return await swInvokeEdge('admin-delete-exam', { examId: id }, SW_ADMIN_TOKEN_KEY);
 }
 
-// ==================== CANDIDATE PROFILES ====================
+// ==================== CANDIDATE PROFILES (Admin Edge Functions) ====================
 async function dbGetProfiles() {
-  try {
-    if (supabaseClient) {
-      const { data, error } = await supabaseClient
-        .from('profiles')
-        .select('*')
-        .order('created_at', { ascending: false });
-      if (data && data.length > 0) {
-        const mapped = data.map(p => ({
-          ...p,
-          assigned_exam_title: p.assigned_exam_title || 'All Assessments',
-          assigned_courses: p.assigned_courses || ['All Assessments']
-        }));
-        localStorage.setItem('sw_profiles', JSON.stringify(mapped));
-        return mapped;
-      }
-    }
-  } catch (e) {
-    console.warn('Error fetching profiles from cloud:', e);
+  const res = await swInvokeEdge('admin-list-profiles', {}, SW_ADMIN_TOKEN_KEY);
+  if (res && res.success && Array.isArray(res.profiles)) {
+    try { localStorage.setItem('sw_profiles', JSON.stringify(res.profiles)); } catch (e) {}
+    return res.profiles;
   }
-  return JSON.parse(localStorage.getItem('sw_profiles') || '[]');
+  return [];
 }
 
 async function dbSaveProfile(p) {
-  try {
-    if (supabaseClient) {
-      const dbRow = {
-        id: p.id || ('cand_' + Date.now()),
-        name: p.name,
-        roll: p.roll || p.username,
-        username: p.username || p.roll,
-        password: p.password,
-        assigned_exam_title: p.assigned_exam_title || 'All Assessments',
-        assigned_courses: p.assigned_courses || ['All Assessments'],
-        photo: p.photo || '',
-        created: p.created || new Date().toISOString().replace('T', ' ').substr(0, 19)
-      };
-      await supabaseClient.from('profiles').upsert(dbRow, { onConflict: 'roll' });
-    }
-  } catch (e) {
-    console.warn('Error saving profile to cloud:', e);
-  }
+  return await swInvokeEdge('admin-manage-profiles', { action: 'save', profile: p }, SW_ADMIN_TOKEN_KEY);
+}
+
+async function dbBulkSaveProfiles(profiles) {
+  return await swInvokeEdge('admin-manage-profiles', { action: 'bulk_save', profiles }, SW_ADMIN_TOKEN_KEY);
 }
 
 async function dbDeleteProfile(roll) {
-  try {
-    if (supabaseClient) {
-      await supabaseClient.from('profiles').delete().eq('roll', roll);
-    }
-  } catch (e) {
-    console.warn('Error deleting profile from cloud:', e);
-  }
+  return await swInvokeEdge('admin-manage-profiles', { action: 'delete', roll }, SW_ADMIN_TOKEN_KEY);
 }
 
-// ==================== EXAM RESULTS ====================
+// ==================== EXAM RESULTS (Admin Edge Functions) ====================
 async function dbGetResults() {
-  try {
-    if (supabaseClient) {
-      const { data, error } = await supabaseClient
-        .from('results')
-        .select('*')
-        .order('created_at', { ascending: false });
-      if (data && data.length > 0) {
-        const mapped = data.map(r => ({
-          ...r,
-          attemptId: r.attempt_id || r.id,
-          examTitle: r.exam_title,
-          examId: r.exam_id,
-          accessCode: r.access_code,
-          totalMarks: r.total_marks || r.total || 10,
-          timeTaken: r.time_taken,
-          tabSwitchCount: r.tab_switch_count || 0,
-          fullscreenExitCount: r.fullscreen_exit_count || 0,
-          solutions: r.solutions || []
-        }));
-        localStorage.setItem('sw_results', JSON.stringify(mapped));
-        return mapped;
-      }
-    }
-  } catch (e) {
-    console.warn('Error fetching results from cloud:', e);
+  const res = await swInvokeEdge('admin-list-results', {}, SW_ADMIN_TOKEN_KEY);
+  if (res && res.success && Array.isArray(res.results)) {
+    try { localStorage.setItem('sw_results', JSON.stringify(res.results)); } catch (e) {}
+    return res.results;
   }
-  return JSON.parse(localStorage.getItem('sw_results') || '[]');
-}
-
-async function dbSaveResult(r) {
-  try {
-    if (supabaseClient) {
-      const dbRow = {
-        id: r.attemptId || ('res_' + Date.now()),
-        attempt_id: r.attemptId || ('res_' + Date.now()),
-        name: r.name || 'Candidate',
-        roll: r.roll || '-',
-        exam_title: r.examTitle || 'Online Exam',
-        exam_id: r.examId ? parseInt(r.examId) : null,
-        access_code: r.accessCode || '',
-        score: parseFloat(r.score || 0),
-        total: parseFloat(r.total || 0),
-        total_marks: parseFloat(r.totalMarks || r.total || 10),
-        accuracy: parseFloat(r.accuracy || 0),
-        time_taken: r.timeTaken || '',
-        tab_switch_count: parseInt(r.tabSwitchCount || 0),
-        fullscreen_exit_count: parseInt(r.fullscreenExitCount || 0),
-        solutions: r.solutions || [],
-        photo: r.photo || '',
-        timestamp: r.timestamp || new Date().toISOString().replace('T', ' ').substr(0, 19)
-      };
-      await supabaseClient.from('results').upsert(dbRow);
-    }
-  } catch (e) {
-    console.warn('Error saving result to cloud:', e);
-  }
+  return [];
 }
 
 async function dbDeleteResult(attemptId) {
-  try {
-    if (supabaseClient) {
-      await supabaseClient.from('results').delete().eq('attempt_id', attemptId);
-    }
-  } catch (e) {
-    console.warn('Error deleting result from cloud:', e);
+  return await swInvokeEdge('admin-delete-result', { attemptId }, SW_ADMIN_TOKEN_KEY);
+}
+
+// ==================== CANDIDATE SECURE EDGE FUNCTIONS ====================
+async function dbCandidateLogin(username, password) {
+  const res = await swInvokeEdge('candidate-login', {
+    username: String(username || '').trim(),
+    password: String(password || '')
+  }, null);
+  if (res && res.success && res.token && res.profile) {
+    swSetSessionToken(SW_CANDIDATE_TOKEN_KEY, res.token);
+    const { password: _pw, password_hash: _ph, ...safeProfile } = res.profile;
+    return { success: true, token: res.token, expiresAt: res.expiresAt, profile: safeProfile };
   }
+  return res || { success: false, error: 'Invalid candidate credentials.' };
+}
+
+function dbCandidateLogout() {
+  swSetSessionToken(SW_CANDIDATE_TOKEN_KEY, '');
+}
+
+async function dbCandidateListExams() {
+  const res = await swInvokeEdge('candidate-list-exams', {}, SW_CANDIDATE_TOKEN_KEY);
+  if (res && res.success && Array.isArray(res.exams)) {
+    const safe = swStripExamAnswers(res.exams);
+    try { localStorage.setItem('sw_exams', JSON.stringify(safe)); } catch (lsErr) {}
+    return { success: true, exams: safe };
+  }
+  return res || { success: false, backendUnavailable: true, error: 'Secure candidate exam service is unavailable.' };
+}
+
+async function dbCandidateStartAttempt(examId, accessCode = '') {
+  return await swInvokeEdge('candidate-start-attempt', {
+    examId: Number(examId),
+    accessCode: String(accessCode || '').trim()
+  }, SW_CANDIDATE_TOKEN_KEY);
+}
+
+async function dbCandidateSubmitAttempt(payload) {
+  if (!payload || !payload.examId || !payload.attemptToken) {
+    return { success: false, error: 'Valid examId and attemptToken are required.' };
+  }
+  return await swInvokeEdge('candidate-submit-attempt', {
+    examId: Number(payload.examId),
+    attemptToken: String(payload.attemptToken),
+    answers: (payload.answers && typeof payload.answers === 'object') ? payload.answers : {},
+    tabSwitchCount: Math.max(0, Number(payload.tabSwitchCount || 0)),
+    fullscreenExitCount: Math.max(0, Number(payload.fullscreenExitCount || 0)),
+    timeTakenSeconds: Math.max(0, Number(payload.timeTakenSeconds || 0))
+  }, SW_CANDIDATE_TOKEN_KEY);
+}
+
+async function dbCandidateListResults() {
+  const res = await swInvokeEdge('candidate-list-results', {}, SW_CANDIDATE_TOKEN_KEY);
+  if (res && res.success && Array.isArray(res.results)) {
+    try { localStorage.setItem('sw_results', JSON.stringify(res.results)); } catch (e) {}
+    return { success: true, results: res.results };
+  }
+  return res || { success: false, backendUnavailable: true, error: 'Candidate results service unavailable.' };
 }
 
 // ==================== SERVICE ENQUIRIES & LEADS ====================
@@ -347,7 +322,7 @@ async function dbGetEnquiries() {
         .from('enquiries')
         .select('*')
         .order('created_at', { ascending: false });
-      if (data) return data;
+      if (data && data.length > 0) return data;
     }
   } catch (e) {
     console.warn('Error fetching enquiries from cloud:', e);
@@ -364,4 +339,3 @@ async function dbDeleteEnquiry(id) {
     console.warn('Error deleting enquiry from cloud:', e);
   }
 }
-

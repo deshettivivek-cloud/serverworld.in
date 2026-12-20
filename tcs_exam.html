@@ -823,7 +823,6 @@ function submitExam(){
   let all=JSON.parse(localStorage.getItem('sw_results')||'[]');
   all.unshift(res);
   localStorage.setItem('sw_results',JSON.stringify(all));
-  fetch('save_result.php',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(res)}).catch(()=>{});
   alert('Submitted! Score: '+score+'/'+questions.length);
   location.href='candidate_portal.html';
 }

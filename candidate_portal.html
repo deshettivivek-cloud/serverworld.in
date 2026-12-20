@@ -5151,6 +5151,7 @@ async function logout(){
   try {
     await fetch('exam_api.php?action=student_logout', { method: 'POST', credentials: 'same-origin' });
   } catch(e) {}
+  if(typeof dbCandidateLogout === 'function') dbCandidateLogout();
   localStorage.removeItem('sw_active_profile');
   sessionStorage.removeItem('sw_active_attempt');
   location.href = 'index.html';
@@ -5162,6 +5163,9 @@ function formatApiError(err, fallback){
   if(typeof err.message === 'string') return err.message;
   try { return JSON.stringify(err); } catch(e){ return fallback || 'An unexpected error occurred.'; }
 }
+
+// Candidate portal security flag: never expose answer keys or explanations client-side
+window.SW_CANDIDATE_PORTAL = true;
 
 // SYNC LIBRARY
 async function syncExams(notify){
@@ -5181,23 +5185,10 @@ async function syncExams(notify){
         }
       }
     }catch(apiErr){}
-    if(typeof dbGetExams === 'function'){
-      let data = await dbGetExams();
-      if(data && data.length > 0){
-        data = data.filter(e => !((e.category || '').toUpperCase().includes('VI CLASS')));
-        exams = data;
-        renderHome();
-        loadMocks();
-        if(notify) alert('Synchronized ' + data.length + ' assessments.');
-        return;
-      }
-    }
-    let r = await fetch('exams.json?t=' + Date.now());
-    if(r.ok){
-      let data = await r.json();
-      if(Array.isArray(data)){
-        data = data.filter(e => !((e.category || '').toUpperCase().includes('VI CLASS')));
-        localStorage.setItem('sw_exams', JSON.stringify(data));
+    if(typeof dbCandidateListExams === 'function'){
+      let sbRes = await dbCandidateListExams();
+      if(sbRes && sbRes.success === true && Array.isArray(sbRes.exams)){
+        let data = sbRes.exams.filter(e => !((e.category || '').toUpperCase().includes('VI CLASS')) && (e.status || 'LIVE') === 'LIVE');
         exams = data;
         renderHome();
         loadMocks();
@@ -5230,23 +5221,13 @@ async function syncResults(){
         }
       }catch(apiErr){}
     }
-    if(typeof dbGetResults === 'function'){
-      let data = await dbGetResults();
-      if(data && data.length > 0){
-        results = data;
+    if(typeof dbCandidateListResults === 'function'){
+      let sbRes = await dbCandidateListResults();
+      if(sbRes && sbRes.success === true && Array.isArray(sbRes.results)){
+        results = sbRes.results;
         loadResults();
         renderHome();
         return;
-      }
-    }
-    let r = await fetch('results.json?t=' + Date.now());
-    if(r.ok){
-      let data = await r.json();
-      if(Array.isArray(data)){
-        results = data;
-        localStorage.setItem('sw_results', JSON.stringify(data));
-        loadResults();
-        renderHome();
       }
     }
   }catch(e){
@@ -6091,15 +6072,39 @@ async function startServerWorldExam(){
     startServerWorldTimer();
     initFocusMonitoring();
   } catch(e) {
-    console.warn('Backend attempt init notice:', e);
-    ServerWorldExamStartTime = Date.now();
-    ServerWorldInternalDialogActive = false;
-    requestExamWakeLock();
-    $('ServerWorldInstrPage').style.display = 'none';
-    $('ServerWorldExamPage').style.display = 'flex';
-    loadServerWorldQuestions();
-    startServerWorldTimer();
-    initFocusMonitoring();
+    console.warn('PHP start_attempt unavailable, trying secure Supabase start-attempt:', e);
+    if(typeof dbCandidateStartAttempt === 'function'){
+      const sbAtt = await dbCandidateStartAttempt(examId, accessCode);
+      if(sbAtt && sbAtt.success && sbAtt.token){
+        ServerWorldAttemptToken = sbAtt.token;
+        sessionStorage.setItem('sw_active_attempt', JSON.stringify({
+          token: sbAtt.token,
+          examId: examId,
+          code: accessCode,
+          name: candidateName,
+          roll: candidateRoll,
+          tabSwitchCount: 0,
+          fullscreenExitCount: 0,
+          focusEvents: []
+        }));
+        ServerWorldTimeLeft = sbAtt.remainingSeconds || (ServerWorldCurrentExam ? ServerWorldCurrentExam.duration * 60 : 15 * 60);
+        ServerWorldExamStartTime = Date.now();
+        ServerWorldInternalDialogActive = false;
+        requestExamWakeLock();
+        $('ServerWorldInstrPage').style.display = 'none';
+        $('ServerWorldExamPage').style.display = 'flex';
+        loadServerWorldQuestions();
+        startServerWorldTimer();
+        initFocusMonitoring();
+        return;
+      } else if(sbAtt){
+        closeServerWorld();
+        alert('⚠️ ' + formatApiError(sbAtt.error, 'Unable to start examination attempt.'));
+        return;
+      }
+    }
+    closeServerWorld();
+    alert('⚠️ Examination server is unavailable. Please try again when connected.');
   }
 }
 
@@ -6649,6 +6654,38 @@ async function executeFinalSubmit(){
     showResultDetail(data.result);
   } catch(e) {
     console.error(e);
+    if(typeof dbCandidateSubmitAttempt === 'function' && ServerWorldCurrentExam && ServerWorldAttemptToken){
+      try {
+        const sbSub = await dbCandidateSubmitAttempt({
+          examId: ServerWorldCurrentExam.id,
+          attemptToken: ServerWorldAttemptToken,
+          answers: ServerWorldAnswers,
+          tabSwitchCount: ServerWorldTabSwitchCount,
+          fullscreenExitCount: ServerWorldFullscreenExitCount,
+          timeTakenSeconds: Math.max(1, Math.floor((Date.now() - ServerWorldExamStartTime) / 1000))
+        });
+        if(sbSub && sbSub.success){
+          sessionStorage.removeItem('sw_active_attempt');
+          ServerWorldAttemptToken = null;
+          closeServerWorld();
+          await syncResults();
+          if(sbSub.visibility === 'hidden'){
+            alert('Your examination has been submitted successfully. Scores will be published after review by the administrator.');
+            switchTab('home');
+            return;
+          }
+          if(sbSub.result){
+            showResultDetail(sbSub.result);
+            return;
+          }
+        } else if(sbSub && !sbSub.backendUnavailable){
+          closeServerWorld();
+          alert('⚠️ ' + formatApiError(sbSub.error, 'Submission rejected by server.'));
+          switchTab('home');
+          return;
+        }
+      } catch(sbErr) { console.error(sbErr); }
+    }
     fallbackLocalSubmit();
   }
 }
@@ -6671,136 +6708,20 @@ function fallbackLocalSubmit(){
     }
   }
 
-  let score = 0;
-  let correct = 0;
-  let incorrect = 0;
-
-  ServerWorldQuestions.forEach((q, i) => {
-    let userAns = ServerWorldAnswers[i];
-    let correctAns = q.ans !== undefined ? q.ans : 0;
-    if(userAns !== undefined && userAns !== null && userAns !== ''){
-      if(typeof userAns === 'string' && isNaN(userAns)){
-        let cleanUser = userAns.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
-        let correctText = (q.opts && q.opts[correctAns]) ? q.opts[correctAns] : (q.correct_text || '');
-        let cleanCorrect = correctText.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
-        let isRight = (!cleanUser ? false : (cleanUser === cleanCorrect || cleanCorrect.includes(cleanUser) || cleanUser.includes(cleanCorrect)));
-        if(isRight){ score++; correct++; }
-        else { incorrect++; }
-      } else {
-        let userIdx = parseInt(userAns);
-        if(userIdx === correctAns){
-          score++;
-          correct++;
-        } else {
-          incorrect++;
-        }
-      }
-    }
-  });
-
-  let totalQ = ServerWorldQuestions.length;
-  let unanswered = Math.max(0, totalQ - correct - incorrect);
-  let accuracy = totalQ > 0 ? Math.round((score / totalQ) * 100) : 0;
-  let examTitle = ServerWorldCurrentExam ? ServerWorldCurrentExam.title : 'ServerWorld Mock Assessment';
+  // Fail-safe fallback when server-side grading (exam_api.php?action=submit_attempt) is unavailable:
+  // Never grade against answer keys client-side or submit client-computed scores.
   let examId = ServerWorldCurrentExam ? ServerWorldCurrentExam.id : 0;
-  let examDur = ServerWorldCurrentExam ? (ServerWorldCurrentExam.duration || 15) : 15;
-  let certThreshold = ServerWorldCurrentExam ? (ServerWorldCurrentExam.certificateThreshold || 85) : 85;
-
-  let timeSpentSec = Math.max(1, Math.floor((Date.now() - ServerWorldExamStartTime) / 1000));
-  let mins = Math.floor(timeSpentSec / 60);
-  let secs = timeSpentSec % 60;
-  let timeTakenFormatted = `${mins}m ${secs}s`;
-
-  let sectionAnalysis = [];
-  ServerWorldExamCourses.forEach(course => {
-    let qOfCourse = ServerWorldQuestions.map((q, idx) => ({ q, idx })).filter(item => (item.q.topic || '').toLowerCase() === course.toLowerCase());
-    let cTotal = qOfCourse.length;
-    let cCorrect = 0;
-    qOfCourse.forEach(item => {
-      if(ServerWorldAnswers[item.idx] !== undefined && ServerWorldAnswers[item.idx] === (item.q.ans || 0)){
-        cCorrect++;
-      }
-    });
-    let cAcc = cTotal > 0 ? Math.round((cCorrect / cTotal) * 100) : 0;
-    sectionAnalysis.push({ section: course, total: cTotal, correct: cCorrect, accuracy: cAcc });
-  });
-
-  let prevResults = results.filter(r => (r.examTitle || '') === examTitle);
-  let calculatedRank = 1;
-  prevResults.forEach(r => {
-    if(parseInt(r.score||0, 10) > score){
-      calculatedRank++;
-    }
-  });
-
-  let isClean = (ServerWorldTabSwitchCount === 0 && ServerWorldFullscreenExitCount === 0);
-
-  let solutionsList = ServerWorldQuestions.map((q, idx) => {
-    let uA = ServerWorldAnswers[idx];
-    let cA = q.ans !== undefined ? q.ans : 0;
-    let isCorr = (uA !== undefined && uA !== null && parseInt(uA) === parseInt(cA));
-    return {
-      num: idx + 1,
-      q: q.q || '',
-      opts: q.opts || [],
-      userAns: uA !== undefined ? uA : null,
-      correctAns: (q.opts && q.opts[cA]) ? q.opts[cA] : (['A','B','C','D'][cA] || cA),
-      isCorrect: isCorr,
-      explanation: q.explanation || '',
-      image: q.image || q.img || ''
-    };
-  });
-
-  let resultPayload = {
-    name: activeProfile.name || 'Candidate',
-    roll: activeProfile.roll || 'SW001',
-    score: score,
-    total: totalQ,
-    correct: correct,
-    incorrect: incorrect,
-    unanswered: unanswered,
-    accuracy: accuracy,
-    allIndiaRank: calculatedRank,
-    timeTaken: timeTakenFormatted,
-    timeTakenSeconds: timeSpentSec,
-    examDuration: examDur,
-    certificateThreshold: certThreshold,
-    examTitle: examTitle,
-    examId: examId,
-    sectionAnalysis: sectionAnalysis,
-    userAnswers: ServerWorldAnswers,
-    solutions: solutionsList,
-    tabSwitchCount: ServerWorldTabSwitchCount,
-    fullscreenExitCount: ServerWorldFullscreenExitCount,
-    focusEvents: ServerWorldFocusEvents,
-    focusStatus: isClean ? 'CLEAN' : 'FLAGGED',
-    photo: activeProfile.photo || activeProfile.image || '',
-    timestamp: new Date().toLocaleString()
-  };
-
-  results.unshift(resultPayload);
-  localStorage.setItem('sw_results', JSON.stringify(results));
-
-  if (typeof dbSaveResult === 'function') {
-    dbSaveResult(resultPayload);
-  }
-
-  fetch('save_result.php', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(resultPayload)
-  })
-  .then(r => r.json())
-  .then(data => {
-    if(data && data.rank){
-      resultPayload.allIndiaRank = data.rank;
-      $('swMetricRank').innerText = data.rank;
-    }
-  })
-  .catch(e => console.error(e));
-
+  try {
+    localStorage.setItem('sw_pending_submission_' + examId, JSON.stringify({
+      examId: examId,
+      roll: (activeProfile && (activeProfile.roll || activeProfile.username)) || '',
+      answers: ServerWorldAnswers,
+      savedAt: new Date().toISOString()
+    }));
+  } catch (e) {}
   closeServerWorld();
-  showResultDetail(resultPayload);
+  alert('⚠️ Secure server-side grading is currently unavailable. Your responses have been saved locally, and no unverified score was submitted. Please retry submission when the examination server is reachable.');
+  switchTab('home');
 }
 
 // ===== SHOW RESULT DETAIL (EXACT REFERENCE 2 & REQUIREMENTS) =====

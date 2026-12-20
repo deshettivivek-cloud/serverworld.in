@@ -1,16 +1,21 @@
 <!DOCTYPE html>
-<html lang="en">
+ssh -i "$env:USERPROFILE\.ssh\serverworld_ed25519" serveradmin@189.72.181.171 <html lang="en">
+
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Server World | Examination Infrastructure & Test Center Services</title>
-  <meta name="description" content="Server World is a trusted Examination Infrastructure &amp; Test Center Services Provider, providing Test Center Booking, CBT Labs, PBT Halls, 24/7 Power, CCTV Surveillance, and Operational Manpower across Pan India.">
-  <meta name="keywords" content="Server World, Online Exam Center, CBT Center, PBT Exam Hall, Test Center Booking, Exam Infrastructure, CCTV Exam Monitoring, Examination Manpower, Pan India Exams">
+  <meta name="description"
+    content="Server World is a trusted Examination Infrastructure &amp; Test Center Services Provider, providing Test Center Booking, CBT Labs, PBT Halls, 24/7 Power, CCTV Surveillance, and Operational Manpower across Pan India.">
+  <meta name="keywords"
+    content="Server World, Online Exam Center, CBT Center, PBT Exam Hall, Test Center Booking, Exam Infrastructure, CCTV Exam Monitoring, Examination Manpower, Pan India Exams">
   <link rel="icon" type="image/jpeg" href="logo.jpg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
-  
+  <link
+    href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700&display=swap"
+    rel="stylesheet">
+
   <style>
     :root {
       --primary: #1e40af;
@@ -112,6 +117,7 @@
     .text-center {
       text-align: center;
     }
+
     .text-center .section-subtitle {
       margin-left: auto;
       margin-right: auto;
@@ -144,6 +150,7 @@
       color: var(--white);
       box-shadow: 0 4px 14px rgba(249, 115, 22, 0.3);
     }
+
     .btn-orange:hover {
       box-shadow: 0 8px 22px rgba(249, 115, 22, 0.45);
     }
@@ -153,6 +160,7 @@
       color: var(--white);
       box-shadow: 0 4px 14px rgba(30, 64, 175, 0.28);
     }
+
     .btn-blue:hover {
       box-shadow: 0 8px 22px rgba(30, 64, 175, 0.4);
     }
@@ -162,6 +170,7 @@
       color: var(--primary);
       border-color: #bfdbfe;
     }
+
     .btn-outline:hover {
       background: var(--primary-soft);
       border-color: var(--primary);
@@ -175,6 +184,7 @@
       border-radius: 30px;
       box-shadow: 0 2px 8px rgba(4, 120, 87, 0.25);
     }
+
     .btn-demo-badge:hover {
       background: #065f46;
     }
@@ -193,6 +203,7 @@
       gap: 6px;
       transition: all 0.2s ease;
     }
+
     .btn-login-nav:hover {
       background: #dbeafe;
       color: var(--primary-dark);
@@ -208,6 +219,7 @@
       padding: 8px 0;
       border-bottom: 1px solid rgba(255, 255, 255, 0.08);
     }
+
     .top-bar .container {
       display: flex;
       justify-content: space-between;
@@ -215,18 +227,21 @@
       flex-wrap: wrap;
       gap: 10px;
     }
+
     .top-bar-links {
       display: flex;
       gap: 18px;
       align-items: center;
       flex-wrap: wrap;
     }
+
     .top-bar-item {
       display: inline-flex;
       align-items: center;
       gap: 6px;
       color: #cbd5e1;
     }
+
     .top-bar-item a:hover {
       color: var(--white);
     }
@@ -241,6 +256,7 @@
       border-bottom: 1px solid var(--border);
       transition: all 0.3s ease;
     }
+
     .header .container {
       display: flex;
       align-items: center;
@@ -256,24 +272,28 @@
       flex-shrink: 0;
       text-decoration: none;
     }
+
     .brand-logo img {
       width: 48px;
       height: 48px;
       border-radius: 50%;
       object-fit: contain;
-      box-shadow: 0 2px 10px rgba(0,0,0,0.08);
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
       transition: transform 0.2s ease;
       display: block;
     }
+
     .brand-logo:hover img {
       transform: scale(1.05);
     }
+
     .brand-text-group {
       display: flex;
       flex-direction: column;
       justify-content: center;
       line-height: 1.15;
     }
+
     .brand-text-title {
       font-family: var(--font-display);
       font-size: 21px;
@@ -284,9 +304,11 @@
       align-items: center;
       gap: 4px;
     }
+
     .brand-text-title span {
       color: var(--orange);
     }
+
     .brand-text-tagline {
       font-size: 12px;
       font-weight: 700;
@@ -304,6 +326,7 @@
       margin: 0 10px;
       flex-wrap: nowrap;
     }
+
     .nav-link {
       display: inline-flex;
       align-items: center;
@@ -319,12 +342,14 @@
       text-decoration: none;
       transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
     }
+
     .nav-link:hover {
       background: #e2e8f0;
       color: var(--primary-dark);
       border-color: #cbd5e1;
       transform: translateY(-1px);
     }
+
     .nav-link.active {
       background: #eff6ff;
       color: var(--primary);
@@ -372,6 +397,7 @@
       gap: 10px;
       margin-bottom: 18px;
     }
+
     .hero-badge {
       display: inline-flex;
       align-items: center;
@@ -395,9 +421,11 @@
       margin-bottom: 18px;
       letter-spacing: -0.8px;
     }
+
     .hero-title .highlight-blue {
       color: var(--primary);
     }
+
     .hero-title .highlight-orange {
       color: var(--orange);
     }
@@ -423,6 +451,7 @@
       padding-top: 24px;
       border-top: 1px solid #e2e8f0;
     }
+
     .trust-bullet-item {
       display: flex;
       align-items: flex-start;
@@ -431,6 +460,7 @@
       color: #334155;
       font-weight: 600;
     }
+
     .trust-bullet-item span.icon {
       color: var(--orange);
       font-size: 16px;
@@ -441,11 +471,13 @@
     .hero-image-wrapper {
       position: relative;
     }
+
     .hero-dual-card-stack {
       display: flex;
       flex-direction: column;
       gap: 14px;
     }
+
     .hero-dual-card {
       background: var(--white);
       border: 1px solid var(--border);
@@ -456,10 +488,12 @@
       position: relative;
       transition: all 0.25s ease;
     }
+
     .hero-dual-card:hover {
       transform: translateY(-2px);
       box-shadow: 0 12px 28px rgba(15, 23, 42, 0.12);
     }
+
     .hero-dual-card img {
       border-radius: calc(var(--radius-lg) - 6px);
       width: 100%;
@@ -467,6 +501,7 @@
       object-fit: cover;
       display: block;
     }
+
     .hero-dual-badge {
       position: absolute;
       bottom: 14px;
@@ -494,6 +529,7 @@
       overflow: hidden;
       position: relative;
     }
+
     .hero-main-card img {
       border-radius: calc(var(--radius-lg) - 6px);
       width: 100%;
@@ -514,19 +550,30 @@
       gap: 12px;
       animation: floatChip 4s ease-in-out infinite;
     }
+
     .hero-floating-chip.chip-1 {
       bottom: -18px;
       left: -20px;
     }
+
     .hero-floating-chip.chip-2 {
       top: -16px;
       right: -16px;
       animation-delay: 2s;
     }
+
     @keyframes floatChip {
-      0%, 100% { transform: translateY(0); }
-      50% { transform: translateY(-6px); }
+
+      0%,
+      100% {
+        transform: translateY(0);
+      }
+
+      50% {
+        transform: translateY(-6px);
+      }
     }
+
     .chip-icon {
       width: 40px;
       height: 40px;
@@ -538,11 +585,13 @@
       justify-content: center;
       font-size: 20px;
     }
+
     .chip-title {
       font-size: 14px;
       font-weight: 800;
       color: var(--dark);
     }
+
     .chip-sub {
       font-size: 12px;
       color: var(--slate);
@@ -552,6 +601,7 @@
     section {
       padding: 72px 0;
     }
+
     .section-light {
       background: var(--bg-light);
     }
@@ -563,6 +613,7 @@
       gap: 48px;
       align-items: center;
     }
+
     .about-img-frame {
       position: relative;
       border-radius: var(--radius-lg);
@@ -570,11 +621,13 @@
       box-shadow: var(--shadow-md);
       border: 1px solid var(--border);
     }
+
     .about-img-frame img {
       width: 100%;
       height: 400px;
       object-fit: cover;
     }
+
     .about-img-tag {
       position: absolute;
       bottom: 16px;
@@ -593,6 +646,7 @@
       gap: 16px;
       margin-top: 24px;
     }
+
     .key-feat-card {
       background: var(--white);
       border: 1px solid var(--border);
@@ -600,21 +654,25 @@
       padding: 16px;
       transition: all 0.25s ease;
     }
+
     .key-feat-card:hover {
       border-color: var(--primary-light);
       transform: translateY(-2px);
       box-shadow: var(--shadow-sm);
     }
+
     .key-feat-icon {
       font-size: 24px;
       margin-bottom: 8px;
     }
+
     .key-feat-title {
       font-size: 15px;
       font-weight: 700;
       color: var(--primary-dark);
       margin-bottom: 4px;
     }
+
     .key-feat-desc {
       font-size: 13px;
       color: var(--slate);
@@ -628,6 +686,7 @@
       gap: 26px;
       margin-top: 48px;
     }
+
     .service-card {
       background: var(--white);
       border: 1px solid var(--border);
@@ -638,26 +697,31 @@
       box-shadow: var(--shadow-sm);
       transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
     }
+
     .service-card:hover {
       transform: translateY(-5px);
       box-shadow: var(--shadow-lg);
       border-color: #93c5fd;
     }
+
     .service-card-media {
       position: relative;
       height: 190px;
       overflow: hidden;
       background: #e2e8f0;
     }
+
     .service-card-media img {
       width: 100%;
       height: 100%;
       object-fit: cover;
       transition: transform 0.4s ease;
     }
+
     .service-card:hover .service-card-media img {
       transform: scale(1.05);
     }
+
     .service-badge-pill {
       position: absolute;
       top: 12px;
@@ -670,18 +734,21 @@
       font-weight: 700;
       letter-spacing: 0.3px;
     }
+
     .service-card-body {
       padding: 22px;
       display: flex;
       flex-direction: column;
       flex-grow: 1;
     }
+
     .service-card-title {
       font-size: 19px;
       font-weight: 800;
       color: var(--primary-dark);
       margin-bottom: 8px;
     }
+
     .service-card-text {
       font-size: 14px;
       color: var(--slate);
@@ -689,12 +756,14 @@
       margin-bottom: 18px;
       flex-grow: 1;
     }
+
     .service-points {
       list-style: none;
       margin-bottom: 20px;
       border-top: 1px dashed var(--border);
       padding-top: 14px;
     }
+
     .service-points li {
       font-size: 13px;
       color: #334155;
@@ -703,6 +772,7 @@
       align-items: center;
       gap: 8px;
     }
+
     .service-points li::before {
       content: '✓';
       color: #16a34a;
@@ -716,6 +786,7 @@
       gap: 18px;
       margin-top: 40px;
     }
+
     .manpower-card {
       background: var(--white);
       border: 1px solid var(--border);
@@ -726,27 +797,32 @@
       display: flex;
       flex-direction: column;
     }
+
     .manpower-card:hover {
       transform: translateY(-4px);
       box-shadow: var(--shadow-md);
       border-color: var(--orange);
     }
+
     .manpower-photo-wrap {
       height: 160px;
       overflow: hidden;
       background: #e2e8f0;
     }
+
     .manpower-photo-wrap img {
       width: 100%;
       height: 100%;
       object-fit: cover;
     }
+
     .manpower-info {
       padding: 16px;
       flex-grow: 1;
       display: flex;
       flex-direction: column;
     }
+
     .manpower-role-tag {
       font-size: 12px;
       font-weight: 800;
@@ -755,12 +831,14 @@
       letter-spacing: 0.5px;
       margin-bottom: 4px;
     }
+
     .manpower-title {
       font-size: 16px;
       font-weight: 800;
       color: var(--dark);
       margin-bottom: 8px;
     }
+
     .manpower-duties {
       font-size: 12.5px;
       color: var(--slate);
@@ -780,23 +858,27 @@
       align-items: center;
       box-shadow: var(--shadow-lg);
     }
+
     .id-card-content h3 {
       font-family: var(--font-display);
       font-size: 24px;
       font-weight: 700;
       margin-bottom: 10px;
     }
+
     .id-card-content p {
       font-size: 14.5px;
       color: #cbd5e1;
       line-height: 1.6;
       margin-bottom: 18px;
     }
+
     .id-card-badge-list {
       display: flex;
       flex-wrap: wrap;
       gap: 8px;
     }
+
     .id-card-badge {
       background: rgba(255, 255, 255, 0.12);
       border: 1px solid rgba(255, 255, 255, 0.2);
@@ -817,6 +899,7 @@
       align-items: center;
       gap: 16px;
     }
+
     .spec-avatar {
       width: 72px;
       height: 84px;
@@ -825,9 +908,11 @@
       object-fit: cover;
       border: 1.5px solid #cbd5e1;
     }
+
     .spec-details {
       flex-grow: 1;
     }
+
     .spec-org {
       font-size: 12px;
       font-weight: 800;
@@ -835,16 +920,19 @@
       text-transform: uppercase;
       letter-spacing: 0.5px;
     }
+
     .spec-name {
       font-size: 16px;
       font-weight: 800;
       color: var(--dark);
     }
+
     .spec-role {
       font-size: 13px;
       color: var(--orange-dark);
       font-weight: 700;
     }
+
     .spec-code {
       font-size: 12px;
       font-family: monospace;
@@ -861,11 +949,13 @@
       margin-top: 48px;
       position: relative;
     }
+
     .timeline-grid {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
       gap: 20px;
     }
+
     .timeline-step {
       background: var(--white);
       border: 1px solid var(--border);
@@ -875,11 +965,13 @@
       box-shadow: var(--shadow-sm);
       transition: all 0.25s ease;
     }
+
     .timeline-step:hover {
       border-color: var(--primary);
       transform: translateY(-3px);
       box-shadow: var(--shadow-md);
     }
+
     .timeline-time-badge {
       display: inline-block;
       background: var(--primary-soft);
@@ -890,12 +982,14 @@
       border-radius: 6px;
       margin-bottom: 10px;
     }
+
     .timeline-step-title {
       font-size: 16px;
       font-weight: 800;
       color: var(--dark);
       margin-bottom: 6px;
     }
+
     .timeline-step-desc {
       font-size: 13px;
       color: var(--slate);
@@ -911,6 +1005,7 @@
       margin-top: 36px;
       box-shadow: var(--shadow-sm);
     }
+
     .infra-pillar-header {
       display: flex;
       justify-content: space-between;
@@ -919,29 +1014,34 @@
       margin-bottom: 24px;
       flex-wrap: wrap;
     }
+
     .infra-pillar-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: 36px;
       align-items: center;
     }
+
     .infra-feature-cards {
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: 16px;
     }
+
     .infra-feature-box {
       background: var(--bg-light);
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
       padding: 16px;
     }
+
     .infra-feature-box b {
       display: block;
       color: var(--primary-dark);
       font-size: 15px;
       margin-bottom: 4px;
     }
+
     .infra-feature-box span {
       font-size: 12.5px;
       color: var(--slate);
@@ -957,12 +1057,14 @@
       margin-top: 40px;
       box-shadow: var(--shadow-md);
     }
+
     .audit-grid {
       display: grid;
       grid-template-columns: 1.1fr 0.9fr;
       gap: 36px;
       align-items: center;
     }
+
     .audit-badge-pill {
       display: inline-flex;
       align-items: center;
@@ -976,10 +1078,12 @@
       font-weight: 800;
       margin-bottom: 12px;
     }
+
     .audit-list {
       list-style: none;
       margin-top: 18px;
     }
+
     .audit-list li {
       font-size: 14px;
       color: #1e293b;
@@ -988,6 +1092,7 @@
       align-items: flex-start;
       gap: 10px;
     }
+
     .audit-list li span.check {
       color: #16a34a;
       font-weight: 800;
@@ -1001,6 +1106,7 @@
       gap: 28px;
       margin-top: 36px;
     }
+
     .add-service-card {
       background: var(--white);
       border: 1px solid var(--border);
@@ -1010,19 +1116,23 @@
       display: flex;
       flex-direction: column;
     }
+
     .add-service-media {
       height: 220px;
       overflow: hidden;
     }
+
     .add-service-media img {
       width: 100%;
       height: 100%;
       object-fit: cover;
     }
+
     .add-service-body {
       padding: 26px;
       flex-grow: 1;
     }
+
     .add-service-title {
       font-size: 20px;
       font-weight: 800;
@@ -1032,6 +1142,7 @@
       align-items: center;
       gap: 8px;
     }
+
     .add-service-desc {
       font-size: 14px;
       color: var(--slate);
@@ -1048,6 +1159,7 @@
       margin-bottom: 34px;
       flex-wrap: wrap;
     }
+
     .gallery-filter-btn {
       background: var(--white);
       border: 1px solid var(--border);
@@ -1059,6 +1171,7 @@
       cursor: pointer;
       transition: all 0.2s ease;
     }
+
     .gallery-filter-btn.active,
     .gallery-filter-btn:hover {
       background: var(--primary);
@@ -1071,6 +1184,7 @@
       grid-template-columns: repeat(4, 1fr);
       gap: 18px;
     }
+
     .gallery-item {
       position: relative;
       border-radius: var(--radius-md);
@@ -1080,15 +1194,18 @@
       box-shadow: var(--shadow-sm);
       border: 1px solid var(--border);
     }
+
     .gallery-item img {
       width: 100%;
       height: 100%;
       object-fit: cover;
       transition: transform 0.4s ease;
     }
+
     .gallery-item:hover img {
       transform: scale(1.08);
     }
+
     .gallery-overlay {
       position: absolute;
       inset: 0;
@@ -1099,9 +1216,11 @@
       opacity: 0;
       transition: opacity 0.3s ease;
     }
+
     .gallery-item:hover .gallery-overlay {
       opacity: 1;
     }
+
     .gallery-overlay-text {
       color: var(--white);
       font-size: 13.5px;
@@ -1122,6 +1241,7 @@
       box-shadow: var(--shadow-lg);
       border: 1px solid #3b82f6;
     }
+
     .demo-promo-title {
       font-family: var(--font-display);
       font-size: 30px;
@@ -1129,12 +1249,14 @@
       margin-bottom: 12px;
       line-height: 1.25;
     }
+
     .demo-promo-desc {
       font-size: 15px;
       color: #cbd5e1;
       line-height: 1.65;
       margin-bottom: 24px;
     }
+
     .demo-screen-preview {
       background: #1e293b;
       border: 1.5px solid #475569;
@@ -1142,6 +1264,7 @@
       padding: 14px;
       box-shadow: 0 16px 36px rgba(0, 0, 0, 0.3);
     }
+
     .demo-screen-preview img {
       border-radius: 8px;
       width: 100%;
@@ -1156,6 +1279,7 @@
       gap: 40px;
       margin-top: 40px;
     }
+
     .contact-info-panel {
       background: linear-gradient(135deg, #0f2347 0%, #173873 100%);
       color: var(--white);
@@ -1166,28 +1290,33 @@
       flex-direction: column;
       justify-content: space-between;
     }
+
     .contact-info-panel h3 {
       font-family: var(--font-display);
       font-size: 26px;
       font-weight: 700;
       margin-bottom: 12px;
     }
+
     .contact-info-panel p {
       font-size: 14.5px;
       color: #cbd5e1;
       line-height: 1.65;
       margin-bottom: 26px;
     }
+
     .contact-detail-items {
       display: flex;
       flex-direction: column;
       gap: 18px;
     }
+
     .contact-item {
       display: flex;
       align-items: flex-start;
       gap: 14px;
     }
+
     .contact-icon-circle {
       width: 42px;
       height: 42px;
@@ -1200,6 +1329,7 @@
       font-size: 18px;
       flex-shrink: 0;
     }
+
     .contact-label {
       font-size: 12px;
       text-transform: uppercase;
@@ -1207,11 +1337,13 @@
       color: #93c5fd;
       font-weight: 700;
     }
+
     .contact-value {
       font-size: 15px;
       font-weight: 700;
       color: var(--white);
     }
+
     .contact-value a:hover {
       color: var(--orange);
     }
@@ -1223,12 +1355,14 @@
       padding: 36px;
       box-shadow: var(--shadow-md);
     }
+
     .booking-form-card h3 {
       font-size: 22px;
       font-weight: 800;
       color: var(--primary-dark);
       margin-bottom: 6px;
     }
+
     .booking-form-card p {
       font-size: 13.5px;
       color: var(--slate);
@@ -1240,9 +1374,11 @@
       grid-template-columns: 1fr 1fr;
       gap: 16px;
     }
+
     .form-group-full {
       grid-column: 1 / -1;
     }
+
     .form-label {
       display: block;
       font-size: 13px;
@@ -1250,6 +1386,7 @@
       color: #1e293b;
       margin-bottom: 6px;
     }
+
     .form-control {
       width: 100%;
       padding: 11px 14px;
@@ -1261,12 +1398,14 @@
       background: var(--bg-light);
       transition: all 0.2s ease;
     }
+
     .form-control:focus {
       outline: none;
       border-color: var(--primary);
       background: var(--white);
       box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
     }
+
     textarea.form-control {
       resize: vertical;
       min-height: 90px;
@@ -1280,12 +1419,14 @@
       font-size: 13.5px;
       border-top: 1px solid rgba(255, 255, 255, 0.08);
     }
+
     .footer-grid {
       display: grid;
       grid-template-columns: 1.4fr 1fr 1fr 1fr;
       gap: 36px;
       margin-bottom: 44px;
     }
+
     .footer-brand-title {
       font-family: var(--font-display);
       font-size: 22px;
@@ -1293,14 +1434,17 @@
       color: var(--white);
       margin-bottom: 10px;
     }
+
     .footer-brand-title span {
       color: var(--orange);
     }
+
     .footer-text {
       line-height: 1.65;
       margin-bottom: 18px;
       color: #94a3b8;
     }
+
     .footer-heading {
       font-size: 14px;
       font-weight: 800;
@@ -1309,16 +1453,20 @@
       letter-spacing: 0.6px;
       margin-bottom: 16px;
     }
+
     .footer-links {
       list-style: none;
     }
+
     .footer-links li {
       margin-bottom: 9px;
     }
+
     .footer-links a:hover {
       color: var(--white);
       text-decoration: underline;
     }
+
     .footer-bottom {
       border-top: 1px solid rgba(255, 255, 255, 0.08);
       padding-top: 24px;
@@ -1342,6 +1490,7 @@
       justify-content: center;
       padding: 20px;
     }
+
     .modal-card {
       background: var(--white);
       border-radius: var(--radius-lg);
@@ -1353,6 +1502,7 @@
       position: relative;
       box-shadow: 0 24px 60px rgba(0, 0, 0, 0.3);
     }
+
     .modal-close-btn {
       position: absolute;
       top: 18px;
@@ -1384,6 +1534,7 @@
       z-index: 999;
       box-shadow: 0 -4px 14px rgba(0, 0, 0, 0.08);
     }
+
     .mobile-bar-grid {
       display: grid;
       grid-template-columns: 1fr 1fr 1fr 1.2fr;
@@ -1395,15 +1546,19 @@
       .services-grid {
         grid-template-columns: repeat(2, 1fr);
       }
+
       .manpower-grid {
         grid-template-columns: repeat(3, 1fr);
       }
+
       .gallery-grid {
         grid-template-columns: repeat(3, 1fr);
       }
+
       .timeline-grid {
         grid-template-columns: repeat(2, 1fr);
       }
+
       .footer-grid {
         grid-template-columns: repeat(2, 1fr);
       }
@@ -1413,17 +1568,21 @@
       .header .container {
         padding: 0 16px;
       }
+
       .brand-text-tagline {
         display: none;
       }
+
       .nav-menu {
         gap: 4px;
         margin: 0 6px;
       }
+
       .nav-link {
         font-size: 12px;
         padding: 6px 8px;
       }
+
       .nav-actions .btn {
         padding: 8px 14px;
         font-size: 13px;
@@ -1434,6 +1593,7 @@
       .header .container {
         height: 68px;
       }
+
       .nav-menu {
         display: none;
         position: absolute;
@@ -1449,18 +1609,22 @@
         max-height: 80vh;
         overflow-y: auto;
       }
+
       .nav-menu.open {
         display: flex;
       }
+
       .nav-menu li {
         width: 100%;
       }
+
       .nav-menu .nav-link {
         width: 100%;
         justify-content: flex-start;
         padding: 10px 14px;
         font-size: 14px;
       }
+
       .mobile-toggle {
         display: block;
       }
@@ -1471,62 +1635,80 @@
         grid-template-columns: 1fr;
         gap: 32px;
       }
+
       .hero-title {
         font-size: 32px;
       }
+
       .hero-floating-chip {
         display: none;
       }
+
       .hero-dual-card img {
         height: 175px;
       }
+
       .about-grid {
         grid-template-columns: 1fr;
       }
+
       .services-grid {
         grid-template-columns: 1fr;
       }
+
       .manpower-grid {
         grid-template-columns: 1fr 1fr;
       }
+
       .id-card-banner {
         grid-template-columns: 1fr;
         padding: 24px;
       }
+
       .infra-pillar-grid {
         grid-template-columns: 1fr;
       }
+
       .audit-grid {
         grid-template-columns: 1fr;
       }
+
       .add-services-grid {
         grid-template-columns: 1fr;
       }
+
       .demo-promo-card {
         grid-template-columns: 1fr;
         padding: 26px;
       }
+
       .contact-grid {
         grid-template-columns: 1fr;
       }
+
       .form-grid {
         grid-template-columns: 1fr;
       }
+
       .footer-grid {
         grid-template-columns: 1fr;
       }
+
       .gallery-grid {
         grid-template-columns: repeat(2, 1fr);
       }
+
       .mobile-bottom-bar {
         display: block;
       }
+
       body {
         padding-bottom: 64px;
       }
     }
   </style>
 </head>
+
 <body>
 
   <!-- TOP INFO BAR -->
@@ -1545,10 +1727,12 @@
           <span>✉️</span> <a href="mailto:ramu@serverworld.in">ramu@serverworld.in</a>
         </div>
         <div class="top-bar-item">
-          <a href="student_login.html" style="color:#ffffff;font-weight:700;display:inline-flex;align-items:center;gap:4px">🔑 Login</a>
+          <a href="student_login.html"
+            style="color:#ffffff;font-weight:700;display:inline-flex;align-items:center;gap:4px">🔑 Login</a>
         </div>
         <div class="top-bar-item">
-          <a href="#contact" class="btn-demo-badge" style="background:#ea580c;text-decoration:none" title="Book a Free Demo or Center Walkthrough">📅 Book a Free Demo</a>
+          <a href="#contact" class="btn-demo-badge" style="background:#ea580c;text-decoration:none"
+            title="Book a Free Demo or Center Walkthrough">📅 Book a Free Demo</a>
         </div>
       </div>
     </div>
@@ -1595,21 +1779,28 @@
       <div class="hero-grid">
         <div>
           <div class="hero-badge-row">
-            <span class="hero-badge" style="background:#eff6ff;border-color:#93c5fd;color:#1e40af">🌐 Pan India Test Center Booking Support</span>
-            <span class="hero-badge" style="background:#fef3c7;border-color:#fde68a;color:#92400e">📝 Pen &amp; Paper (PBT) + 💻 Computer-Based (CBT)</span>
+            <span class="hero-badge" style="background:#eff6ff;border-color:#93c5fd;color:#1e40af">🌐 Pan India Test
+              Center Booking Support</span>
+            <span class="hero-badge" style="background:#fef3c7;border-color:#fde68a;color:#92400e">📝 Pen &amp; Paper
+              (PBT) + 💻 Computer-Based (CBT)</span>
           </div>
 
           <h1 class="hero-title">
-            Your Trusted Partner for <span class="highlight-blue">Examination Infrastructure</span> &amp; <span class="highlight-orange">IT Services</span>
+            Your Trusted Partner for <span class="highlight-blue">Examination Infrastructure</span> &amp; <span
+              class="highlight-orange">IT Services</span>
           </h1>
 
           <p class="hero-desc">
-            Server World is a trusted examination infrastructure partner providing comprehensive test-center facilities for both <b>Computer-Based Tests (CBT)</b> and <b>Offline Pen &amp; Paper-Based Tests (PBT / OMR)</b> across India. From spacious hall seating and invigilation manpower to dual-fiber networking and zero-cut power backup, we deliver seamless, cheat-free exam operations.
+            Server World is a trusted examination infrastructure partner providing comprehensive test-center facilities
+            for both <b>Computer-Based Tests (CBT)</b> and <b>Offline Pen &amp; Paper-Based Tests (PBT / OMR)</b> across
+            India. From spacious hall seating and invigilation manpower to dual-fiber networking and zero-cut power
+            backup, we deliver seamless, cheat-free exam operations.
           </p>
 
           <div class="hero-cta-group">
             <a href="#contact" class="btn btn-orange">📅 Book a Free Demo</a>
-            <a href="student_login.html" class="btn btn-blue" title="Candidate Sign In &amp; Online Exam Demo">🔑 Candidate Login / Demo ↗</a>
+            <a href="student_login.html" class="btn btn-blue" title="Candidate Sign In &amp; Online Exam Demo">🔑
+              Candidate Login / Demo ↗</a>
             <a href="#services" class="btn btn-outline">Explore Our Services</a>
           </div>
 
@@ -1637,7 +1828,8 @@
           <div class="hero-dual-card-stack">
             <!-- 1. Offline Pen & Paper (PBT) Exam Hall (Placed Above CBT) -->
             <div class="hero-dual-card">
-              <img src="images/pen_paper_exam_hall.jpg" alt="Offline Pen and Paper Based Test (PBT) Examination Hall with Candidates and Invigilators">
+              <img src="images/pen_paper_exam_hall.jpg"
+                alt="Offline Pen and Paper Based Test (PBT) Examination Hall with Candidates and Invigilators">
               <div class="hero-dual-badge">
                 <span style="color:#f59e0b">📝</span> Offline Pen &amp; Paper (PBT) Exam Hall
               </div>
@@ -1645,7 +1837,8 @@
 
             <!-- 2. Online Computer-Based Test (CBT) Exam Lab -->
             <div class="hero-dual-card">
-              <img src="images/image1.png" alt="Online Computer-Based Test (CBT) Examination Lab with Partitioned Workstations">
+              <img src="images/image1.png"
+                alt="Online Computer-Based Test (CBT) Examination Lab with Partitioned Workstations">
               <div class="hero-dual-badge">
                 <span style="color:#38bdf8">💻</span> Online Computer-Based Test (CBT) Lab
               </div>
@@ -1686,35 +1879,42 @@
           <span class="section-eyebrow">About Server World</span>
           <h2 class="section-title">Reliable Examination Infrastructure &amp; Complete Operational Support</h2>
           <p style="color:var(--slate);line-height:1.7;margin-bottom:14px">
-            Server World is an established examination infrastructure and test-center services provider operating across Pan India. We support government, private recruitment, university, and competitive certification examination bodies across India.
+            Server World is an established examination infrastructure and test-center services provider operating across
+            Pan India. We support government, private recruitment, university, and competitive certification examination
+            bodies across India.
           </p>
           <p style="color:var(--slate);line-height:1.7">
-            With high-speed internet, latest computer systems, uninterrupted power backup, and experienced operational manpower, we ensure every exam slot is conducted punctually, securely, and without disruption.
+            With high-speed internet, latest computer systems, uninterrupted power backup, and experienced operational
+            manpower, we ensure every exam slot is conducted punctually, securely, and without disruption.
           </p>
 
           <div class="key-features-list">
             <div class="key-feat-card">
               <div class="key-feat-icon">🏛️</div>
               <div class="key-feat-title">Centrally Located</div>
-              <div class="key-feat-desc">Easy transit access with wide connecting roads, accessible public transport, and ample parking facilities.</div>
+              <div class="key-feat-desc">Easy transit access with wide connecting roads, accessible public transport,
+                and ample parking facilities.</div>
             </div>
 
             <div class="key-feat-card">
               <div class="key-feat-icon">🇮🇳</div>
               <div class="key-feat-title">Pan India Reach</div>
-              <div class="key-feat-desc">Test center booking and coordination support across multiple states in India.</div>
+              <div class="key-feat-desc">Test center booking and coordination support across multiple states in India.
+              </div>
             </div>
 
             <div class="key-feat-card">
               <div class="key-feat-icon">🛡️</div>
               <div class="key-feat-title">Zero-Cheating Policy</div>
-              <div class="key-feat-desc">Physical frisking, biometric checks, active invigilation, and CCTV recordings.</div>
+              <div class="key-feat-desc">Physical frisking, biometric checks, active invigilation, and CCTV recordings.
+              </div>
             </div>
 
             <div class="key-feat-card">
               <div class="key-feat-icon">🤝</div>
               <div class="key-feat-title">Dedicated Support</div>
-              <div class="key-feat-desc">Technical engineers, invigilators, and support desk staff on-site for every exam.</div>
+              <div class="key-feat-desc">Technical engineers, invigilators, and support desk staff on-site for every
+                exam.</div>
             </div>
           </div>
         </div>
@@ -1743,7 +1943,8 @@
           <div class="service-card-body">
             <h3 class="service-card-title">Test Center Booking</h3>
             <p class="service-card-text">
-              Advance test center booking support across Pan India for testing agencies, government boards, and private certification companies.
+              Advance test center booking support across Pan India for testing agencies, government boards, and private
+              certification companies.
             </p>
             <ul class="service-points">
               <li>Pan India network coordination</li>
@@ -1763,7 +1964,8 @@
           <div class="service-card-body">
             <h3 class="service-card-title">Online Exam Center</h3>
             <p class="service-card-text">
-              Fully equipped examination centers designed specifically for competitive entrance, university, and recruitment examinations.
+              Fully equipped examination centers designed specifically for competitive entrance, university, and
+              recruitment examinations.
             </p>
             <ul class="service-points">
               <li>Air-conditioned, noise-insulated rooms</li>
@@ -1783,7 +1985,8 @@
           <div class="service-card-body">
             <h3 class="service-card-title">CBT Center Facilities</h3>
             <p class="service-card-text">
-              Dedicated Computer-Based Test (CBT) labs with high-performance desktop systems, individual partition booths, and ergonomic seating.
+              Dedicated Computer-Based Test (CBT) labs with high-performance desktop systems, individual partition
+              booths, and ergonomic seating.
             </p>
             <ul class="service-points">
               <li>Separate private terminal for every student</li>
@@ -1803,7 +2006,8 @@
           <div class="service-card-body">
             <h3 class="service-card-title">Pen &amp; Paper (PBT) Exam Halls</h3>
             <p class="service-card-text">
-              Spacious, well-ventilated, and CCTV-monitored examination halls arranged for offline pen-and-paper examinations, OMR answer sheets, and descriptive tests.
+              Spacious, well-ventilated, and CCTV-monitored examination halls arranged for offline pen-and-paper
+              examinations, OMR answer sheets, and descriptive tests.
             </p>
             <ul class="service-points">
               <li>Individual spaced desks &amp; sanitized hall seating</li>
@@ -1823,7 +2027,8 @@
           <div class="service-card-body">
             <h3 class="service-card-title">Technical Support During Exam</h3>
             <p class="service-card-text">
-              Complete on-ground IT support before, during, and after exams. Engineers manage candidate logins, system health, and contingency swaps.
+              Complete on-ground IT support before, during, and after exams. Engineers manage candidate logins, system
+              health, and contingency swaps.
             </p>
             <ul class="service-points">
               <li>Morning system diagnostics before start</li>
@@ -1843,7 +2048,8 @@
           <div class="service-card-body">
             <h3 class="service-card-title">Pan India Booking Support</h3>
             <p class="service-card-text">
-              Clients from any state in India can coordinate and book examination infrastructure with complete logistics and operational management.
+              Clients from any state in India can coordinate and book examination infrastructure with complete logistics
+              and operational management.
             </p>
             <ul class="service-points">
               <li>Multi-city slot allocation &amp; scheduling</li>
@@ -1864,7 +2070,8 @@
         <span class="section-eyebrow">Examination Manpower</span>
         <h2 class="section-title">Trained &amp; Certified Examination Operations Staff</h2>
         <p class="section-subtitle">
-          Human integrity is the cornerstone of fair examinations. We supply thoroughly vetted, trained, and ID-badged staff for all operational roles.
+          Human integrity is the cornerstone of fair examinations. We supply thoroughly vetted, trained, and ID-badged
+          staff for all operational roles.
         </p>
       </div>
 
@@ -1878,7 +2085,8 @@
             <div class="manpower-role-tag">Staff #1</div>
             <div class="manpower-title">Security Guard</div>
             <div class="manpower-duties">
-              Entry gate control, Hall Ticket verification, strict physical frisking, electronic device restriction, crowd control, and exterior surveillance.
+              Entry gate control, Hall Ticket verification, strict physical frisking, electronic device restriction,
+              crowd control, and exterior surveillance.
             </div>
           </div>
         </div>
@@ -1892,7 +2100,8 @@
             <div class="manpower-role-tag">Staff #2</div>
             <div class="manpower-title">Invigilator</div>
             <div class="manpower-duties">
-              Hall supervision, login slip distribution, Aadhaar matching, row patrolling every 5 minutes, signature collection, and malpractice reporting.
+              Hall supervision, login slip distribution, Aadhaar matching, row patrolling every 5 minutes, signature
+              collection, and malpractice reporting.
             </div>
           </div>
         </div>
@@ -1906,7 +2115,8 @@
             <div class="manpower-role-tag">Staff #3</div>
             <div class="manpower-title">Support Staff</div>
             <div class="manpower-duties">
-              Candidate reception, Hall Ticket re-printing, biometric enrollment, candidate seating guidance, and coordination with head controllers.
+              Candidate reception, Hall Ticket re-printing, biometric enrollment, candidate seating guidance, and
+              coordination with head controllers.
             </div>
           </div>
         </div>
@@ -1920,7 +2130,8 @@
             <div class="manpower-role-tag">Staff #4</div>
             <div class="manpower-title">Technical Staff</div>
             <div class="manpower-duties">
-              Morning check of PCs, LAN switches, local server, and internet. Live troubleshooting in 2 mins, UPS &amp; DG load checks, and post-exam data uploads.
+              Morning check of PCs, LAN switches, local server, and internet. Live troubleshooting in 2 mins, UPS &amp;
+              DG load checks, and post-exam data uploads.
             </div>
           </div>
         </div>
@@ -1934,7 +2145,8 @@
             <div class="manpower-role-tag">Staff #5</div>
             <div class="manpower-title">Sweeper / Housekeeping</div>
             <div class="manpower-duties">
-              Pre-exam deep cleaning, between-slot sanitization of keyboards, mouse, and chairs, washroom upkeep, and maintaining 100% hygienic conditions.
+              Pre-exam deep cleaning, between-slot sanitization of keyboards, mouse, and chairs, washroom upkeep, and
+              maintaining 100% hygienic conditions.
             </div>
           </div>
         </div>
@@ -1943,10 +2155,13 @@
       <!-- EMPLOYEE ID CARD BANNER SPECIFICATION -->
       <div class="id-card-banner">
         <div class="id-card-content">
-          <span style="background:rgba(249,115,22,0.25);color:#fdba74;border:1px solid rgba(249,115,22,0.4);padding:4px 12px;border-radius:20px;font-size:12px;font-weight:700;text-transform:uppercase">Security Protocol</span>
+          <span
+            style="background:rgba(249,115,22,0.25);color:#fdba74;border:1px solid rgba(249,115,22,0.4);padding:4px 12px;border-radius:20px;font-size:12px;font-weight:700;text-transform:uppercase">Security
+            Protocol</span>
           <h3 style="margin-top:10px">ServerWorld Official Employee ID Verification</h3>
           <p>
-            Every staff member on duty wears an official, color-coded, tamper-proof ServerWorld lanyard and ID badge containing photo, verified name, designation, unique staff code, and scanning QR code.
+            Every staff member on duty wears an official, color-coded, tamper-proof ServerWorld lanyard and ID badge
+            containing photo, verified name, designation, unique staff code, and scanning QR code.
           </p>
           <div class="id-card-badge-list">
             <span class="id-card-badge">🔵 SW-INV (Invigilator)</span>
@@ -1976,99 +2191,132 @@
     <div class="container">
       <div class="text-center">
         <!-- Shield Icon matching user reference -->
-        <div style="display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;border-radius:16px;background:#fef2f2;border:2px solid #fecaca;margin-bottom:14px;box-shadow:var(--shadow-sm)">
+        <div
+          style="display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;border-radius:16px;background:#fef2f2;border:2px solid #fecaca;margin-bottom:14px;box-shadow:var(--shadow-sm)">
           <svg width="34" height="34" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <path d="M12 2L4 5V11C4 16.55 7.42 21.74 12 23C16.58 21.74 20 16.55 20 11V5L12 2Z" stroke="#dc2626" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-            <path d="M12 22C7.8 20.8 5 16.2 5 11.5V5.8L12 3.2V22Z" fill="#ef4444"/>
-            <path d="M12 22C16.2 20.8 19 16.2 19 11.5V5.8L12 3.2V22Z" fill="#ffffff"/>
-            <path d="M12 3.2V22" stroke="#dc2626" stroke-width="1.5"/>
+            <path d="M12 2L4 5V11C4 16.55 7.42 21.74 12 23C16.58 21.74 20 16.55 20 11V5L12 2Z" stroke="#dc2626"
+              stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M12 22C7.8 20.8 5 16.2 5 11.5V5.8L12 3.2V22Z" fill="#ef4444" />
+            <path d="M12 22C16.2 20.8 19 16.2 19 11.5V5.8L12 3.2V22Z" fill="#ffffff" />
+            <path d="M12 3.2V22" stroke="#dc2626" stroke-width="1.5" />
           </svg>
         </div>
-        <div class="section-eyebrow" style="background:#fef2f2;color:#b91c1c;border-color:#fecaca">Strict Examination Integrity</div>
+        <div class="section-eyebrow" style="background:#fef2f2;color:#b91c1c;border-color:#fecaca">Strict Examination
+          Integrity</div>
         <h2 class="section-title" style="color:#0f172a;font-size:36px">Zero-Cheating Policy</h2>
-        <p class="section-subtitle" style="font-size:18px;font-weight:700;color:#1e3a8a;max-width:760px;margin-bottom:6px">
+        <p class="section-subtitle"
+          style="font-size:18px;font-weight:700;color:#1e3a8a;max-width:760px;margin-bottom:6px">
           Physical frisking, biometric checks, active invigilation, and CCTV recordings.
         </p>
         <p style="font-size:14px;color:var(--slate);max-width:680px;margin:0 auto">
-          Server World implements uncompromising exam integrity protocols across all test centers to ensure 100% fair, transparent, and legally defensible examination results.
+          Server World implements uncompromising exam integrity protocols across all test centers to ensure 100% fair,
+          transparent, and legally defensible examination results.
         </p>
       </div>
 
       <div style="display:grid;grid-template-columns:repeat(3, 1fr);gap:24px;margin-top:40px">
         <!-- Policy Card 1 -->
-        <div style="background:#ffffff;border:1.5px solid #e2e8f0;border-radius:14px;padding:26px;box-shadow:var(--shadow-sm);transition:all 0.25s ease">
-          <div style="width:46px;height:46px;border-radius:10px;background:#fef2f2;color:#dc2626;display:flex;align-items:center;justify-content:center;font-size:22px;margin-bottom:14px">
+        <div
+          style="background:#ffffff;border:1.5px solid #e2e8f0;border-radius:14px;padding:26px;box-shadow:var(--shadow-sm);transition:all 0.25s ease">
+          <div
+            style="width:46px;height:46px;border-radius:10px;background:#fef2f2;color:#dc2626;display:flex;align-items:center;justify-content:center;font-size:22px;margin-bottom:14px">
             🛡️
           </div>
-          <h3 style="font-size:18px;font-weight:800;color:#0f172a;margin-bottom:8px">1. Physical Frisking &amp; Gate Control</h3>
+          <h3 style="font-size:18px;font-weight:800;color:#0f172a;margin-bottom:8px">1. Physical Frisking &amp; Gate
+            Control</h3>
           <p style="font-size:13.5px;color:var(--slate);line-height:1.6">
-            Handheld metal detectors and mandatory physical frisking by uniformed security at the entry gate. Zero mobile phones, smartwatches, calculators, Bluetooth devices, or unauthorized papers are permitted into the examination hall.
+            Handheld metal detectors and mandatory physical frisking by uniformed security at the entry gate. Zero
+            mobile phones, smartwatches, calculators, Bluetooth devices, or unauthorized papers are permitted into the
+            examination hall.
           </p>
         </div>
 
         <!-- Policy Card 2 -->
-        <div style="background:#ffffff;border:1.5px solid #e2e8f0;border-radius:14px;padding:26px;box-shadow:var(--shadow-sm);transition:all 0.25s ease">
-          <div style="width:46px;height:46px;border-radius:10px;background:#eff6ff;color:#2563eb;display:flex;align-items:center;justify-content:center;font-size:22px;margin-bottom:14px">
+        <div
+          style="background:#ffffff;border:1.5px solid #e2e8f0;border-radius:14px;padding:26px;box-shadow:var(--shadow-sm);transition:all 0.25s ease">
+          <div
+            style="width:46px;height:46px;border-radius:10px;background:#eff6ff;color:#2563eb;display:flex;align-items:center;justify-content:center;font-size:22px;margin-bottom:14px">
             👤
           </div>
-          <h3 style="font-size:18px;font-weight:800;color:#0f172a;margin-bottom:8px">2. Biometric &amp; ID Verification</h3>
+          <h3 style="font-size:18px;font-weight:800;color:#0f172a;margin-bottom:8px">2. Biometric &amp; ID Verification
+          </h3>
           <p style="font-size:13.5px;color:var(--slate);line-height:1.6">
-            Strict verification of Hall Ticket against original Government ID (Aadhaar, Passport, PAN, Voter ID). Digital webcam facial photography and biometric fingerprint enrollment ensure zero impersonation or candidate swapping.
+            Strict verification of Hall Ticket against original Government ID (Aadhaar, Passport, PAN, Voter ID).
+            Digital webcam facial photography and biometric fingerprint enrollment ensure zero impersonation or
+            candidate swapping.
           </p>
         </div>
 
         <!-- Policy Card 3 -->
-        <div style="background:#ffffff;border:1.5px solid #e2e8f0;border-radius:14px;padding:26px;box-shadow:var(--shadow-sm);transition:all 0.25s ease">
-          <div style="width:46px;height:46px;border-radius:10px;background:#fef3c7;color:#d97706;display:flex;align-items:center;justify-content:center;font-size:22px;margin-bottom:14px">
+        <div
+          style="background:#ffffff;border:1.5px solid #e2e8f0;border-radius:14px;padding:26px;box-shadow:var(--shadow-sm);transition:all 0.25s ease">
+          <div
+            style="width:46px;height:46px;border-radius:10px;background:#fef3c7;color:#d97706;display:flex;align-items:center;justify-content:center;font-size:22px;margin-bottom:14px">
             🚶
           </div>
-          <h3 style="font-size:18px;font-weight:800;color:#0f172a;margin-bottom:8px">3. Active Continuous Invigilation</h3>
+          <h3 style="font-size:18px;font-weight:800;color:#0f172a;margin-bottom:8px">3. Active Continuous Invigilation
+          </h3>
           <p style="font-size:13.5px;color:var(--slate);line-height:1.6">
-            Dedicated invigilators maintain a 1:25 staff-to-student ratio, walking rows every 5 minutes to inspect screens, monitor candidate behavior, verify signature sheets, and ensure zero cross-desk communication.
+            Dedicated invigilators maintain a 1:25 staff-to-student ratio, walking rows every 5 minutes to inspect
+            screens, monitor candidate behavior, verify signature sheets, and ensure zero cross-desk communication.
           </p>
         </div>
 
         <!-- Policy Card 4 -->
-        <div style="background:#ffffff;border:1.5px solid #e2e8f0;border-radius:14px;padding:26px;box-shadow:var(--shadow-sm);transition:all 0.25s ease">
-          <div style="width:46px;height:46px;border-radius:10px;background:#f0fdf4;color:#16a34a;display:flex;align-items:center;justify-content:center;font-size:22px;margin-bottom:14px">
+        <div
+          style="background:#ffffff;border:1.5px solid #e2e8f0;border-radius:14px;padding:26px;box-shadow:var(--shadow-sm);transition:all 0.25s ease">
+          <div
+            style="width:46px;height:46px;border-radius:10px;background:#f0fdf4;color:#16a34a;display:flex;align-items:center;justify-content:center;font-size:22px;margin-bottom:14px">
             📹
           </div>
           <h3 style="font-size:18px;font-weight:800;color:#0f172a;margin-bottom:8px">4. 360° CCTV Surveillance</h3>
           <p style="font-size:13.5px;color:var(--slate);line-height:1.6">
-            High-definition 4MP cameras placed at optimal angles cover every seat, aisle, reception, and server room with zero blind spots. Continuous time-stamped recordings with sealed post-exam backups for audit verification.
+            High-definition 4MP cameras placed at optimal angles cover every seat, aisle, reception, and server room
+            with zero blind spots. Continuous time-stamped recordings with sealed post-exam backups for audit
+            verification.
           </p>
         </div>
 
         <!-- Policy Card 5 -->
-        <div style="background:#ffffff;border:1.5px solid #e2e8f0;border-radius:14px;padding:26px;box-shadow:var(--shadow-sm);transition:all 0.25s ease">
-          <div style="width:46px;height:46px;border-radius:10px;background:#f5f3ff;color:#7c3aed;display:flex;align-items:center;justify-content:center;font-size:22px;margin-bottom:14px">
+        <div
+          style="background:#ffffff;border:1.5px solid #e2e8f0;border-radius:14px;padding:26px;box-shadow:var(--shadow-sm);transition:all 0.25s ease">
+          <div
+            style="width:46px;height:46px;border-radius:10px;background:#f5f3ff;color:#7c3aed;display:flex;align-items:center;justify-content:center;font-size:22px;margin-bottom:14px">
             🔒
           </div>
           <h3 style="font-size:18px;font-weight:800;color:#0f172a;margin-bottom:8px">5. Secure Isolated Network</h3>
           <p style="font-size:13.5px;color:var(--slate);line-height:1.6">
-            Client examination terminals run on an isolated local subnet. Hardware firewalls block internet browsing, social media, messaging apps, USB ports, and remote desktop tools. Tests run in locked-down kiosk mode.
+            Client examination terminals run on an isolated local subnet. Hardware firewalls block internet browsing,
+            social media, messaging apps, USB ports, and remote desktop tools. Tests run in locked-down kiosk mode.
           </p>
         </div>
 
         <!-- Policy Card 6 -->
-        <div style="background:#ffffff;border:1.5px solid #e2e8f0;border-radius:14px;padding:26px;box-shadow:var(--shadow-sm);transition:all 0.25s ease">
-          <div style="width:46px;height:46px;border-radius:10px;background:#fff7ed;color:#ea580c;display:flex;align-items:center;justify-content:center;font-size:22px;margin-bottom:14px">
+        <div
+          style="background:#ffffff;border:1.5px solid #e2e8f0;border-radius:14px;padding:26px;box-shadow:var(--shadow-sm);transition:all 0.25s ease">
+          <div
+            style="width:46px;height:46px;border-radius:10px;background:#fff7ed;color:#ea580c;display:flex;align-items:center;justify-content:center;font-size:22px;margin-bottom:14px">
             📋
           </div>
-          <h3 style="font-size:18px;font-weight:800;color:#0f172a;margin-bottom:8px">6. Immediate Disqualification &amp; Log</h3>
+          <h3 style="font-size:18px;font-weight:800;color:#0f172a;margin-bottom:8px">6. Immediate Disqualification &amp;
+            Log</h3>
           <p style="font-size:13.5px;color:var(--slate);line-height:1.6">
-            Any attempt at malpractice, whispering, or possessing unauthorized items leads to immediate termination of the test session, incident documentation with exact CCTV timestamps, and formal handover to exam authorities.
+            Any attempt at malpractice, whispering, or possessing unauthorized items leads to immediate termination of
+            the test session, incident documentation with exact CCTV timestamps, and formal handover to exam
+            authorities.
           </p>
         </div>
       </div>
 
       <!-- Trust Assurance Box -->
-      <div style="background:linear-gradient(135deg, #1e3a8a 0%, #0f172a 100%);color:#ffffff;border-radius:14px;padding:24px 30px;margin-top:30px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px;box-shadow:var(--shadow-md)">
+      <div
+        style="background:linear-gradient(135deg, #1e3a8a 0%, #0f172a 100%);color:#ffffff;border-radius:14px;padding:24px 30px;margin-top:30px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px;box-shadow:var(--shadow-md)">
         <div style="display:flex;align-items:center;gap:14px">
           <span style="font-size:32px">⚖️</span>
           <div>
             <div style="font-size:17px;font-weight:800">100% Fair, Transparent &amp; Tamper-Proof Testing</div>
-            <div style="font-size:13.5px;color:#cbd5e1">Our Zero-Cheating Policy gives exam boards, government agencies, and candidates complete trust in every score.</div>
+            <div style="font-size:13.5px;color:#cbd5e1">Our Zero-Cheating Policy gives exam boards, government agencies,
+              and candidates complete trust in every score.</div>
           </div>
         </div>
         <a href="#contact" class="btn btn-orange" style="padding:10px 22px;font-size:13px">Book Secure Center</a>
@@ -2083,7 +2331,8 @@
         <span class="section-eyebrow">Zero Blind Spots</span>
         <h2 class="section-title">High-Definition CCTV Installation &amp; Live Monitoring</h2>
         <p class="section-subtitle">
-          Complete visual accountability from entry gates to individual computer rows, with live remote client streaming and sealed 3-level data preservation.
+          Complete visual accountability from entry gates to individual computer rows, with live remote client streaming
+          and sealed 3-level data preservation.
         </p>
       </div>
 
@@ -2095,7 +2344,8 @@
               100% Monitored Examination Halls &amp; Control Room
             </h3>
             <p style="color:var(--slate);font-size:14.5px">
-              Professional 4MP HD cameras installed at 9–10 ft height with Cat6 cabling inside protective PVC conduits and PoE switches.
+              Professional 4MP HD cameras installed at 9–10 ft height with Cat6 cabling inside protective PVC conduits
+              and PoE switches.
             </p>
           </div>
           <a href="#contact" class="btn btn-outline">Request CCTV Spec Sheet</a>
@@ -2103,33 +2353,40 @@
 
         <div class="infra-pillar-grid">
           <div>
-            <img src="images/image8.jpeg" alt="CCTV Control Room Live View Wall" style="border-radius:12px;border:1px solid var(--border);width:100%;height:320px;object-fit:cover">
+            <img src="images/image8.jpeg" alt="CCTV Control Room Live View Wall"
+              style="border-radius:12px;border:1px solid var(--border);width:100%;height:320px;object-fit:cover">
           </div>
 
           <div>
             <div class="infra-feature-cards">
               <div class="infra-feature-box">
                 <b>📹 4MP HD Dome Cameras</b>
-                <span>Crystal clear resolution, night-vision capability, zero blind spots across labs, corridors, and server room.</span>
+                <span>Crystal clear resolution, night-vision capability, zero blind spots across labs, corridors, and
+                  server room.</span>
               </div>
               <div class="infra-feature-box">
                 <b>📱 Live Remote Client View</b>
-                <span>Clients and test controllers can monitor live camera feeds on their phone or laptop from anywhere in the world.</span>
+                <span>Clients and test controllers can monitor live camera feeds on their phone or laptop from anywhere
+                  in the world.</span>
               </div>
               <div class="infra-feature-box">
                 <b>🔒 3-Level Data Backup</b>
-                <span>Internal 2TB NVR HDD, physical sealed 32GB Pendrive after every slot, and daily off-site cloud sync.</span>
+                <span>Internal 2TB NVR HDD, physical sealed 32GB Pendrive after every slot, and daily off-site cloud
+                  sync.</span>
               </div>
               <div class="infra-feature-box">
                 <b>🛠️ Professional PVC Wiring</b>
-                <span>Certified technicians (ID: SW-CCTV-006) install all Cat6 cables inside labeled PVC conduits. No dangling cables.</span>
+                <span>Certified technicians (ID: SW-CCTV-006) install all Cat6 cables inside labeled PVC conduits. No
+                  dangling cables.</span>
               </div>
             </div>
 
-            <div style="margin-top:20px;display:flex;gap:12px;align-items:center;background:#eff6ff;padding:12px 18px;border-radius:8px;border:1px solid #bfdbfe">
+            <div
+              style="margin-top:20px;display:flex;gap:12px;align-items:center;background:#eff6ff;padding:12px 18px;border-radius:8px;border:1px solid #bfdbfe">
               <span style="font-size:20px">🛡️</span>
               <span style="font-size:13px;color:#1e40af;font-weight:600">
-                Tamper-proof storage: Footages are sealed in a secure locker and can be submitted to government/NTA authorities on demand.
+                Tamper-proof storage: Footages are sealed in a secure locker and can be submitted to government/NTA
+                authorities on demand.
               </span>
             </div>
           </div>
@@ -2145,7 +2402,8 @@
         <span class="section-eyebrow">Critical Infrastructure</span>
         <h2 class="section-title">Uninterrupted Power &amp; Enterprise Networking</h2>
         <p class="section-subtitle">
-          Power cuts and network outages are not an excuse. Our multi-redundant power rooms and managed switches ensure continuous uptime.
+          Power cuts and network outages are not an excuse. Our multi-redundant power rooms and managed switches ensure
+          continuous uptime.
         </p>
       </div>
 
@@ -2153,32 +2411,38 @@
       <div class="infra-pillar-block" style="margin-bottom:30px">
         <div class="infra-pillar-grid">
           <div>
-            <div class="section-eyebrow" style="background:#eff6ff;color:#1d4ed8;border-color:#bfdbfe">3-Level Power Backup</div>
+            <div class="section-eyebrow" style="background:#eff6ff;color:#1d4ed8;border-color:#bfdbfe">3-Level Power
+              Backup</div>
             <h3 style="font-size:24px;font-weight:800;color:var(--primary-dark);margin-bottom:12px">
               0-Second Seamless Power Cut Protection
             </h3>
             <p style="color:var(--slate);font-size:14.5px;line-height:1.65;margin-bottom:18px">
-              Our power team manages online UPS, diesel generators, battery banks, and distribution panels 24x7 so examinations never stall for even one second.
+              Our power team manages online UPS, diesel generators, battery banks, and distribution panels 24x7 so
+              examinations never stall for even one second.
             </p>
 
             <ul class="audit-list">
               <li>
                 <span class="check">⚡</span>
-                <div><b>Level 1 - 20kVA Online UPS (0-Second Gap):</b> Instantaneous transfer with zero lag. No PC shuts down, no exam restarts, zero data loss.</div>
+                <div><b>Level 1 - 20kVA Online UPS (0-Second Gap):</b> Instantaneous transfer with zero lag. No PC shuts
+                  down, no exam restarts, zero data loss.</div>
               </li>
               <li>
                 <span class="check">⚡</span>
-                <div><b>Level 2 - 30kVA Mobile Silent DG (30-Sec Auto Start):</b> Quiet 68dB soundproof diesel generator runs the entire center for 8–10 hours continuously.</div>
+                <div><b>Level 2 - 30kVA Mobile Silent DG (30-Sec Auto Start):</b> Quiet 68dB soundproof diesel generator
+                  runs the entire center for 8–10 hours continuously.</div>
               </li>
               <li>
                 <span class="check">⚡</span>
-                <div><b>Level 3 - Industrial Battery Bank:</b> 3-rack heavy-duty battery bank tested daily for deep power redundancy.</div>
+                <div><b>Level 3 - Industrial Battery Bank:</b> 3-rack heavy-duty battery bank tested daily for deep
+                  power redundancy.</div>
               </li>
             </ul>
           </div>
 
           <div>
-            <img src="images/image18.jpeg" alt="ServerWorld Power Room with 20kVA Online UPS and 30kVA Generator" style="border-radius:12px;border:1px solid var(--border);width:100%;height:320px;object-fit:cover">
+            <img src="images/image18.jpeg" alt="ServerWorld Power Room with 20kVA Online UPS and 30kVA Generator"
+              style="border-radius:12px;border:1px solid var(--border);width:100%;height:320px;object-fit:cover">
           </div>
         </div>
       </div>
@@ -2186,18 +2450,24 @@
       <!-- MANAGED NETWORK SWITCHES & TECHNICAL IT -->
       <div class="infra-pillar-block">
         <div style="margin-bottom:22px">
-          <div class="section-eyebrow" style="background:#eff6ff;color:#1d4ed8;border-color:#bfdbfe">Managed Network</div>
+          <div class="section-eyebrow" style="background:#eff6ff;color:#1d4ed8;border-color:#bfdbfe">Managed Network
+          </div>
           <h3 style="font-size:26px;font-weight:800;color:var(--primary-dark);margin-bottom:8px">
             Enterprise 24-Port Gigabit Manageable Switches
           </h3>
           <p style="color:var(--slate);font-size:14.5px;line-height:1.65;max-width:880px">
-            We use all top brands — <b>Cisco</b> for premium government exam centers, <b>DAX</b> for medium centers, and <b>D-Link</b> for budget centers. Every computer, every CCTV camera, and every local server is connected through dedicated 24-port manageable Gigabit switches with zero packet loss.
+            We use all top brands — <b>Cisco</b> for premium government exam centers, <b>DAX</b> for medium centers, and
+            <b>D-Link</b> for budget centers. Every computer, every CCTV camera, and every local server is connected
+            through dedicated 24-port manageable Gigabit switches with zero packet loss.
           </p>
         </div>
 
         <!-- FULL-WIDTH PANORAMIC COMPARISON BANNER - COMPLETE UNCROPPED IMAGE -->
-        <div style="border-radius:12px;overflow:hidden;border:1.5px solid var(--border);box-shadow:var(--shadow-sm);margin-bottom:24px;background:#0b1329">
-          <img src="images/switch_comparison_full.jpg" alt="24-Port Managed Switch Comparison • Side-by-Side — ServerWorld Exam Center (Cisco, DAX, D-Link)" style="width:100%;height:auto;display:block">
+        <div
+          style="border-radius:12px;overflow:hidden;border:1.5px solid var(--border);box-shadow:var(--shadow-sm);margin-bottom:24px;background:#0b1329">
+          <img src="images/switch_comparison_full.jpg"
+            alt="24-Port Managed Switch Comparison • Side-by-Side — ServerWorld Exam Center (Cisco, DAX, D-Link)"
+            style="width:100%;height:auto;display:block">
         </div>
 
         <div class="infra-feature-cards" style="grid-template-columns:repeat(4, 1fr)">
@@ -2229,40 +2499,49 @@
         <div class="audit-grid">
           <div>
             <span class="audit-badge-pill">✓ Independent Verification</span>
-            <h2 style="font-family:var(--font-display);font-size:30px;font-weight:800;color:#0b1f44;line-height:1.25;margin-bottom:14px">
+            <h2
+              style="font-family:var(--font-display);font-size:30px;font-weight:800;color:#0b1f44;line-height:1.25;margin-bottom:14px">
               We Don't Audit Ourselves. Certified 3rd-Party Auditors Audit Us.
             </h2>
             <p style="color:var(--slate);line-height:1.65;font-size:15px;margin-bottom:18px">
-              To guarantee total transparency and adherence to NTA / Government examination mandates, an independent certified auditing agency inspects our examination facilities before major examination cycles.
+              To guarantee total transparency and adherence to NTA / Government examination mandates, an independent
+              certified auditing agency inspects our examination facilities before major examination cycles.
             </p>
 
             <ul class="audit-list">
               <li>
                 <span class="check">✓</span>
-                <div><b>1. Power Audit:</b> 20kVA UPS, 30kVA Generator, earthing resistance, and load balancing across 30+ PCs, ACs, and CCTV.</div>
+                <div><b>1. Power Audit:</b> 20kVA UPS, 30kVA Generator, earthing resistance, and load balancing across
+                  30+ PCs, ACs, and CCTV.</div>
               </li>
               <li>
                 <span class="check">✓</span>
-                <div><b>2. Network Audit:</b> 24-Port Managed switches, 1 Gbps fiber speed test, firewall port blocking, and PVC conduit cabling integrity.</div>
+                <div><b>2. Network Audit:</b> 24-Port Managed switches, 1 Gbps fiber speed test, firewall port blocking,
+                  and PVC conduit cabling integrity.</div>
               </li>
               <li>
                 <span class="check">✓</span>
-                <div><b>3. Infrastructure Audit:</b> Server room climate (23°C AC), SSD computers, CCTV coverage, fire extinguishers, and emergency exits.</div>
+                <div><b>3. Infrastructure Audit:</b> Server room climate (23°C AC), SSD computers, CCTV coverage, fire
+                  extinguishers, and emergency exits.</div>
               </li>
               <li>
                 <span class="check">✓</span>
-                <div><b>4. Security &amp; Manpower Audit:</b> Biometric enrollment, guard-to-candidate ratio, and staff credential checks.</div>
+                <div><b>4. Security &amp; Manpower Audit:</b> Biometric enrollment, guard-to-candidate ratio, and staff
+                  credential checks.</div>
               </li>
               <li>
                 <span class="check">✓</span>
-                <div><b>5. Documentation Audit:</b> Annual maintenance contracts, hardware warranties, and signed audit report issuance.</div>
+                <div><b>5. Documentation Audit:</b> Annual maintenance contracts, hardware warranties, and signed audit
+                  report issuance.</div>
               </li>
             </ul>
           </div>
 
           <div>
-            <img src="images/image19.jpeg" alt="3rd Party Auditor Inspecting ServerWorld Examination Center" style="border-radius:12px;box-shadow:var(--shadow-md);width:100%;height:auto;border:1px solid #bbf7d0">
-            <div style="background:#ffffff;border:1px solid #86efac;padding:14px;border-radius:8px;margin-top:14px;font-size:13px;color:#166534;font-weight:700;text-align:center">
+            <img src="images/image19.jpeg" alt="3rd Party Auditor Inspecting ServerWorld Examination Center"
+              style="border-radius:12px;box-shadow:var(--shadow-md);width:100%;height:auto;border:1px solid #bbf7d0">
+            <div
+              style="background:#ffffff;border:1px solid #86efac;padding:14px;border-radius:8px;margin-top:14px;font-size:13px;color:#166534;font-weight:700;text-align:center">
               "Self-Certified Means No Trust. 3rd-Party Audited Means 100% Trust."
             </div>
           </div>
@@ -2278,7 +2557,8 @@
         <span class="section-eyebrow">Candidate Logistics &amp; Transport</span>
         <h2 class="section-title">Additional Convenience Services</h2>
         <p class="section-subtitle">
-          Ensuring candidates reach their exam center on time and receive their official certificates and scorecards securely at home.
+          Ensuring candidates reach their exam center on time and receive their official certificates and scorecards
+          securely at home.
         </p>
       </div>
 
@@ -2293,12 +2573,15 @@
               <span>🚖</span> <span>ServerWorld Cab Booking</span>
             </div>
             <p class="add-service-desc">
-              On-demand transportation coordination for examination candidates to guarantee on-time center arrival without traffic stress.
+              On-demand transportation coordination for examination candidates to guarantee on-time center arrival
+              without traffic stress.
             </p>
             <ul class="service-points">
-              <li><b>Doorstep Pickup:</b> Cab reaches 30 minutes before departure with driver name, photo, and live map tracking.</li>
+              <li><b>Doorstep Pickup:</b> Cab reaches 30 minutes before departure with driver name, photo, and live map
+                tracking.</li>
               <li><b>Verified Drivers:</b> Thorough Aadhaar, driving license, and police background verification.</li>
-              <li><b>Safe for Female Candidates:</b> GPS tracking, parent live location sharing, and female driver preferences.</li>
+              <li><b>Safe for Female Candidates:</b> GPS tracking, parent live location sharing, and female driver
+                preferences.</li>
               <li><b>Return Trip Coordination:</b> Scheduled return pickup from exam center gate.</li>
             </ul>
             <a href="#contact" class="btn btn-outline" style="width:100%">Enquire for Cab Transport</a>
@@ -2315,13 +2598,18 @@
               <span>📦</span> <span>ServerWorld Courier Delivery</span>
             </div>
             <p class="add-service-desc">
-              Safe, sealed, and live-tracked home delivery of examination documents, hall tickets, certificates, and test center media backups.
+              Safe, sealed, and live-tracked home delivery of examination documents, hall tickets, certificates, and
+              test center media backups.
             </p>
             <ul class="service-points">
-              <li><b>What We Deliver:</b> Hall tickets, certificates, scorecards, printed question papers, and CCTV pendrive backups.</li>
-              <li><b>Same-Day Express:</b> Rapid 4-hour local dispatch for urgent question papers, admit cards, and OMR sheets.</li>
-              <li><b>Priority Regional Courier:</b> Next-day express document delivery across designated examination zones.</li>
-              <li><b>OTP Verification:</b> Tamper-proof security envelopes unlocked only upon candidate OTP verification.</li>
+              <li><b>What We Deliver:</b> Hall tickets, certificates, scorecards, printed question papers, and CCTV
+                pendrive backups.</li>
+              <li><b>Same-Day Express:</b> Rapid 4-hour local dispatch for urgent question papers, admit cards, and OMR
+                sheets.</li>
+              <li><b>Priority Regional Courier:</b> Next-day express document delivery across designated examination
+                zones.</li>
+              <li><b>OTP Verification:</b> Tamper-proof security envelopes unlocked only upon candidate OTP
+                verification.</li>
             </ul>
             <a href="#contact" class="btn btn-outline" style="width:100%">Book Document Delivery</a>
           </div>
@@ -2335,18 +2623,23 @@
     <div class="container">
       <div class="demo-promo-card">
         <div>
-          <span style="background:rgba(255,255,255,0.15);color:#93c5fd;padding:4px 12px;border-radius:20px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px">Interactive CBT Demo</span>
+          <span
+            style="background:rgba(255,255,255,0.15);color:#93c5fd;padding:4px 12px;border-radius:20px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px">Interactive
+            CBT Demo</span>
           <h2 class="demo-promo-title" style="margin-top:10px">
             Experience Our Computer-Based Test (CBT) Software Platform
           </h2>
           <p class="demo-promo-desc">
-            Want to see how our student examination portal functions? Test our live candidate portal demo complete with countdown timers, multi-subject palettes, instant answer reviews, and verified scorecard generation.
+            Want to see how our student examination portal functions? Test our live candidate portal demo complete with
+            countdown timers, multi-subject palettes, instant answer reviews, and verified scorecard generation.
           </p>
           <div style="display:flex;gap:14px;flex-wrap:wrap">
-            <a href="student_login.html" class="btn btn-orange" style="font-size:15px;padding:13px 28px" title="Candidate Sign In &amp; Online Exam Demo">
+            <a href="student_login.html" class="btn btn-orange" style="font-size:15px;padding:13px 28px"
+              title="Candidate Sign In &amp; Online Exam Demo">
               🔑 Candidate Login &amp; Demo ↗
             </a>
-            <a href="#contact" class="btn btn-outline" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.4)">
+            <a href="#contact" class="btn btn-outline"
+              style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.4)">
               📅 Book a Free Demo
             </a>
           </div>
@@ -2354,7 +2647,8 @@
 
         <div class="demo-screen-preview">
           <img src="images/image1.png" alt="Candidate CBT Exam Demo Preview">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;font-size:12px;color:#94a3b8">
+          <div
+            style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;font-size:12px;color:#94a3b8">
             <span>● Separate Demo Application</span>
             <span style="color:#38bdf8">demo.yourdomain.com</span>
           </div>
@@ -2370,7 +2664,8 @@
         <span class="section-eyebrow">Real Facilities</span>
         <h2 class="section-title">Server World Infrastructure &amp; Operations Gallery</h2>
         <p class="section-subtitle">
-          Authentic photographs of our examination halls, computer labs, power rooms, CCTV monitoring, and operations personnel.
+          Authentic photographs of our examination halls, computer labs, power rooms, CCTV monitoring, and operations
+          personnel.
         </p>
       </div>
 
@@ -2384,99 +2679,156 @@
       </div>
 
       <div class="gallery-grid" id="galleryGrid">
-        <div class="gallery-item" data-cat="labs" onclick="openLightbox('images/pen_paper_exam_hall.jpg', 'Offline Pen &amp; Paper (PBT) Examination Hall with Strict Invigilation')">
+        <div class="gallery-item" data-cat="labs"
+          onclick="openLightbox('images/pen_paper_exam_hall.jpg', 'Offline Pen &amp; Paper (PBT) Examination Hall with Strict Invigilation')">
           <img src="images/pen_paper_exam_hall.jpg" alt="Offline Pen and Paper Based Test (PBT) Examination Hall">
-          <div class="gallery-overlay"><div class="gallery-overlay-text">Pen &amp; Paper (PBT) Exam Hall</div></div>
+          <div class="gallery-overlay">
+            <div class="gallery-overlay-text">Pen &amp; Paper (PBT) Exam Hall</div>
+          </div>
         </div>
 
-        <div class="gallery-item" data-cat="labs" onclick="openLightbox('images/image1.png', 'CBT Computer Lab with Partition Desks & AC')">
+        <div class="gallery-item" data-cat="labs"
+          onclick="openLightbox('images/image1.png', 'CBT Computer Lab with Partition Desks & AC')">
           <img src="images/image1.png" alt="CBT Computer Lab">
-          <div class="gallery-overlay"><div class="gallery-overlay-text">CBT Computer Lab with Partitions</div></div>
+          <div class="gallery-overlay">
+            <div class="gallery-overlay-text">CBT Computer Lab with Partitions</div>
+          </div>
         </div>
 
-        <div class="gallery-item" data-cat="labs" onclick="openLightbox('images/image2.png', 'Modern Examination Hall Setup with Lenovo Desktops')">
+        <div class="gallery-item" data-cat="labs"
+          onclick="openLightbox('images/image2.png', 'Modern Examination Hall Setup with Lenovo Desktops')">
           <img src="images/image2.png" alt="Examination Hall Lenovo Systems">
-          <div class="gallery-overlay"><div class="gallery-overlay-text">Exam Hall Setup with Lenovo PCs</div></div>
+          <div class="gallery-overlay">
+            <div class="gallery-overlay-text">Exam Hall Setup with Lenovo PCs</div>
+          </div>
         </div>
 
-        <div class="gallery-item" data-cat="staff" onclick="openLightbox('images/image7.jpeg', 'ServerWorld Security Guard at Center Gate')">
+        <div class="gallery-item" data-cat="staff"
+          onclick="openLightbox('images/image7.jpeg', 'ServerWorld Security Guard at Center Gate')">
           <img src="images/image7.jpeg" alt="Security Guard at Center Gate">
-          <div class="gallery-overlay"><div class="gallery-overlay-text">Security Gate Frisking &amp; ID Check</div></div>
+          <div class="gallery-overlay">
+            <div class="gallery-overlay-text">Security Gate Frisking &amp; ID Check</div>
+          </div>
         </div>
 
-        <div class="gallery-item" data-cat="staff" onclick="openLightbox('images/image4.jpeg', 'Support Desk Staff with Candidate Hall Ticket')">
+        <div class="gallery-item" data-cat="staff"
+          onclick="openLightbox('images/image4.jpeg', 'Support Desk Staff with Candidate Hall Ticket')">
           <img src="images/image4.jpeg" alt="Support Desk Staff">
-          <div class="gallery-overlay"><div class="gallery-overlay-text">Reception &amp; Hall Ticket Support</div></div>
+          <div class="gallery-overlay">
+            <div class="gallery-overlay-text">Reception &amp; Hall Ticket Support</div>
+          </div>
         </div>
 
-        <div class="gallery-item" data-cat="staff" onclick="openLightbox('images/image5.jpeg', 'Invigilator Supervising Exam Hall')">
+        <div class="gallery-item" data-cat="staff"
+          onclick="openLightbox('images/image5.jpeg', 'Invigilator Supervising Exam Hall')">
           <img src="images/image5.jpeg" alt="Invigilator Supervising Hall">
-          <div class="gallery-overlay"><div class="gallery-overlay-text">Invigilator Hall Supervision</div></div>
+          <div class="gallery-overlay">
+            <div class="gallery-overlay-text">Invigilator Hall Supervision</div>
+          </div>
         </div>
 
-        <div class="gallery-item" data-cat="staff" onclick="openLightbox('images/image6.jpeg', 'Housekeeping Staff Sanitizing Computer Desks')">
+        <div class="gallery-item" data-cat="staff"
+          onclick="openLightbox('images/image6.jpeg', 'Housekeeping Staff Sanitizing Computer Desks')">
           <img src="images/image6.jpeg" alt="Housekeeping Staff Cleaning Desks">
-          <div class="gallery-overlay"><div class="gallery-overlay-text">Sanitization &amp; Hygiene Maintenance</div></div>
+          <div class="gallery-overlay">
+            <div class="gallery-overlay-text">Sanitization &amp; Hygiene Maintenance</div>
+          </div>
         </div>
 
-        <div class="gallery-item" data-cat="cctv" onclick="openLightbox('images/image8.jpeg', 'CCTV Control Room 8-Camera Live Monitor Wall')">
+        <div class="gallery-item" data-cat="cctv"
+          onclick="openLightbox('images/image8.jpeg', 'CCTV Control Room 8-Camera Live Monitor Wall')">
           <img src="images/image8.jpeg" alt="CCTV Control Room Monitor Wall">
-          <div class="gallery-overlay"><div class="gallery-overlay-text">CCTV Control Room Live Monitor Wall</div></div>
+          <div class="gallery-overlay">
+            <div class="gallery-overlay-text">CCTV Control Room Live Monitor Wall</div>
+          </div>
         </div>
 
-        <div class="gallery-item" data-cat="cctv" onclick="openLightbox('images/image9.jpeg', 'Technician Backing Up CCTV Footage to Sealed Pendrive')">
+        <div class="gallery-item" data-cat="cctv"
+          onclick="openLightbox('images/image9.jpeg', 'Technician Backing Up CCTV Footage to Sealed Pendrive')">
           <img src="images/image9.jpeg" alt="CCTV Data Backup in NVR">
-          <div class="gallery-overlay"><div class="gallery-overlay-text">CCTV Sealed Pendrive Backup</div></div>
+          <div class="gallery-overlay">
+            <div class="gallery-overlay-text">CCTV Sealed Pendrive Backup</div>
+          </div>
         </div>
 
-        <div class="gallery-item" data-cat="cctv" onclick="openLightbox('images/image10.jpeg', 'Cat6 Cabling and Proper PVC Conduit Wiring')">
+        <div class="gallery-item" data-cat="cctv"
+          onclick="openLightbox('images/image10.jpeg', 'Cat6 Cabling and Proper PVC Conduit Wiring')">
           <img src="images/image10.jpeg" alt="Proper PVC Wiring and Crimping">
-          <div class="gallery-overlay"><div class="gallery-overlay-text">Proper PVC Wiring &amp; Cat6 Cabling</div></div>
+          <div class="gallery-overlay">
+            <div class="gallery-overlay-text">Proper PVC Wiring &amp; Cat6 Cabling</div>
+          </div>
         </div>
 
-        <div class="gallery-item" data-cat="cctv" onclick="openLightbox('images/image11.jpeg', 'Technician Installing CCTV Dome Camera on Ceiling')">
+        <div class="gallery-item" data-cat="cctv"
+          onclick="openLightbox('images/image11.jpeg', 'Technician Installing CCTV Dome Camera on Ceiling')">
           <img src="images/image11.jpeg" alt="CCTV Installation on Ladder">
-          <div class="gallery-overlay"><div class="gallery-overlay-text">Ceiling CCTV Camera Installation</div></div>
+          <div class="gallery-overlay">
+            <div class="gallery-overlay-text">Ceiling CCTV Camera Installation</div>
+          </div>
         </div>
 
-        <div class="gallery-item" data-cat="infra" onclick="openLightbox('images/image18.jpeg', '24/7 Power Room with 20kVA UPS and 30kVA Generator')">
+        <div class="gallery-item" data-cat="infra"
+          onclick="openLightbox('images/image18.jpeg', '24/7 Power Room with 20kVA UPS and 30kVA Generator')">
           <img src="images/image18.jpeg" alt="Power Technical Support Room">
-          <div class="gallery-overlay"><div class="gallery-overlay-text">20kVA UPS &amp; 30kVA Silent Generator</div></div>
+          <div class="gallery-overlay">
+            <div class="gallery-overlay-text">20kVA UPS &amp; 30kVA Silent Generator</div>
+          </div>
         </div>
 
-        <div class="gallery-item" data-cat="infra" onclick="openLightbox('images/image12.jpg', '30kVA Mobile Silent Diesel Generator on Wheels')">
+        <div class="gallery-item" data-cat="infra"
+          onclick="openLightbox('images/image12.jpg', '30kVA Mobile Silent Diesel Generator on Wheels')">
           <img src="images/image12.jpg" alt="Mobile Silent Diesel Generator">
-          <div class="gallery-overlay"><div class="gallery-overlay-text">30kVA Mobile Silent Diesel Generator</div></div>
+          <div class="gallery-overlay">
+            <div class="gallery-overlay-text">30kVA Mobile Silent Diesel Generator</div>
+          </div>
         </div>
 
-        <div class="gallery-item" data-cat="infra" onclick="openLightbox('images/image15.jpeg', '24-Port Managed Switches Comparison: Cisco, DAX, D-Link')">
+        <div class="gallery-item" data-cat="infra"
+          onclick="openLightbox('images/image15.jpeg', '24-Port Managed Switches Comparison: Cisco, DAX, D-Link')">
           <img src="images/image15.jpeg" alt="24-Port Managed Switches Comparison">
-          <div class="gallery-overlay"><div class="gallery-overlay-text">Cisco, DAX, D-Link Managed Switches</div></div>
+          <div class="gallery-overlay">
+            <div class="gallery-overlay-text">Cisco, DAX, D-Link Managed Switches</div>
+          </div>
         </div>
 
-        <div class="gallery-item" data-cat="infra" onclick="openLightbox('images/image16.jpeg', 'Network Technical Support Team Monitoring NMS')">
+        <div class="gallery-item" data-cat="infra"
+          onclick="openLightbox('images/image16.jpeg', 'Network Technical Support Team Monitoring NMS')">
           <img src="images/image16.jpeg" alt="Network Technical Support NMS Dashboard">
-          <div class="gallery-overlay"><div class="gallery-overlay-text">Dual Fiber 1Gbps Network Monitoring</div></div>
+          <div class="gallery-overlay">
+            <div class="gallery-overlay-text">Dual Fiber 1Gbps Network Monitoring</div>
+          </div>
         </div>
 
-        <div class="gallery-item" data-cat="infra" onclick="openLightbox('images/image19.jpeg', '3rd-Party Infrastructure Compliance Audit PASSED')">
+        <div class="gallery-item" data-cat="infra"
+          onclick="openLightbox('images/image19.jpeg', '3rd-Party Infrastructure Compliance Audit PASSED')">
           <img src="images/image19.jpeg" alt="3rd Party Infrastructure Audit">
-          <div class="gallery-overlay"><div class="gallery-overlay-text">3rd-Party Infrastructure Compliance Audit</div></div>
+          <div class="gallery-overlay">
+            <div class="gallery-overlay-text">3rd-Party Infrastructure Compliance Audit</div>
+          </div>
         </div>
 
-        <div class="gallery-item" data-cat="logistics" onclick="openLightbox('images/image20.jpeg', 'ServerWorld Cab Booking on Demand')">
+        <div class="gallery-item" data-cat="logistics"
+          onclick="openLightbox('images/image20.jpeg', 'ServerWorld Cab Booking on Demand')">
           <img src="images/image20.jpeg" alt="ServerWorld Cab Booking">
-          <div class="gallery-overlay"><div class="gallery-overlay-text">ServerWorld Cab Booking Service</div></div>
+          <div class="gallery-overlay">
+            <div class="gallery-overlay-text">ServerWorld Cab Booking Service</div>
+          </div>
         </div>
 
-        <div class="gallery-item" data-cat="logistics" onclick="openLightbox('images/image21.jpeg', 'ServerWorld Courier Delivering Hall Ticket')">
+        <div class="gallery-item" data-cat="logistics"
+          onclick="openLightbox('images/image21.jpeg', 'ServerWorld Courier Delivering Hall Ticket')">
           <img src="images/image21.jpeg" alt="ServerWorld Courier Delivery">
-          <div class="gallery-overlay"><div class="gallery-overlay-text">Document Courier &amp; Live Tracking</div></div>
+          <div class="gallery-overlay">
+            <div class="gallery-overlay-text">Document Courier &amp; Live Tracking</div>
+          </div>
         </div>
 
-        <div class="gallery-item" data-cat="labs" onclick="openLightbox('images/brochure_flyer.jpg', 'Official Server World Information Brochure Flyer')">
+        <div class="gallery-item" data-cat="labs"
+          onclick="openLightbox('images/brochure_flyer.jpg', 'Official Server World Information Brochure Flyer')">
           <img src="images/brochure_flyer.jpg" alt="Official Server World Brochure Flyer">
-          <div class="gallery-overlay"><div class="gallery-overlay-text">Official Server World Brochure Flyer</div></div>
+          <div class="gallery-overlay">
+            <div class="gallery-overlay-text">Official Server World Brochure Flyer</div>
+          </div>
         </div>
       </div>
     </div>
@@ -2489,7 +2841,8 @@
         <span class="section-eyebrow">Get in Touch</span>
         <h2 class="section-title">Book a Test Center or Request a Proposal</h2>
         <p class="section-subtitle">
-          Contact our examination operations team to schedule an on-site center inspection or reserve testing slots for your upcoming examination.
+          Contact our examination operations team to schedule an on-site center inspection or reserve testing slots for
+          your upcoming examination.
         </p>
       </div>
 
@@ -2499,7 +2852,8 @@
           <div>
             <h3>Server World Examination Center</h3>
             <p>
-              Your trusted partner for Computer-Based Test center booking, examination infrastructure, and operational support.
+              Your trusted partner for Computer-Based Test center booking, examination infrastructure, and operational
+              support.
             </p>
 
             <div class="contact-detail-items">
@@ -2528,7 +2882,8 @@
                 <div>
                   <div class="contact-label">WhatsApp Quick Chat</div>
                   <div class="contact-value">
-                    <a href="https://wa.me/918106884422?text=Hello%20ServerWorld%2C%20I%20would%20like%20to%20book%20a%20test%20center" target="_blank" rel="noopener">Chat on WhatsApp (+91 8106884422)</a>
+                    <a href="https://wa.me/918106884422?text=Hello%20ServerWorld%2C%20I%20would%20like%20to%20book%20a%20test%20center"
+                      target="_blank" rel="noopener">Chat on WhatsApp (+91 8106884422)</a>
                   </div>
                 </div>
               </div>
@@ -2574,7 +2929,8 @@
 
               <div>
                 <label class="form-label" for="clientOrg">Organization / Agency *</label>
-                <input type="text" id="clientOrg" class="form-control" placeholder="e.g. Education Board, Academy, IT Company" required>
+                <input type="text" id="clientOrg" class="form-control"
+                  placeholder="e.g. Education Board, Academy, IT Company" required>
               </div>
 
               <div>
@@ -2584,7 +2940,8 @@
 
               <div>
                 <label class="form-label" for="clientEmail">Email Address *</label>
-                <input type="email" id="clientEmail" class="form-control" placeholder="e.g. contact@domain.com" required>
+                <input type="email" id="clientEmail" class="form-control" placeholder="e.g. contact@domain.com"
+                  required>
               </div>
 
               <div>
@@ -2594,7 +2951,8 @@
                   <option value="Pan India Test Center Booking">Test Center Booking (Pan India)</option>
                   <option value="Pen & Paper (PBT) Exam Hall Booking">Pen &amp; Paper (PBT) / Offline Exam Hall</option>
                   <option value="Computer-Based Test (CBT) Lab Rental">Computer-Based Test (CBT) Lab Rental</option>
-                  <option value="Operational Manpower Support">Examination Manpower (Invigilators, Tech, Security)</option>
+                  <option value="Operational Manpower Support">Examination Manpower (Invigilators, Tech, Security)
+                  </option>
                   <option value="CCTV Installation & Surveillance">CCTV Installation &amp; Surveillance</option>
                   <option value="Power & Generator Backup">Power Backup &amp; Mobile DG</option>
                   <option value="3rd Party Infrastructure Audit">3rd-Party Infrastructure Audit</option>
@@ -2620,7 +2978,8 @@
 
               <div class="form-group-full">
                 <label class="form-label" for="clientMessage">Specific Infrastructure or Technical Requirements</label>
-                <textarea id="clientMessage" class="form-control" placeholder="Provide any details about software requirements, slot duration, special seating, or Pan-India locations..."></textarea>
+                <textarea id="clientMessage" class="form-control"
+                  placeholder="Provide any details about software requirements, slot duration, special seating, or Pan-India locations..."></textarea>
               </div>
 
               <div class="form-group-full" style="margin-top:6px">
@@ -2628,19 +2987,22 @@
                   📤 Submit Booking Enquiry
                 </button>
                 <div style="font-size:12px;color:var(--slate);margin-top:8px;text-align:center">
-                  🔒 We respect your privacy. In this demo, details generate an instant enquiry confirmation and a prefilled WhatsApp link.
+                  🔒 We respect your privacy. In this demo, details generate an instant enquiry confirmation and a
+                  prefilled WhatsApp link.
                 </div>
               </div>
             </div>
           </form>
 
-          <div id="formSuccessMessage" style="display:none;background:#f0fdf4;border:1.5px solid #86efac;border-radius:10px;padding:20px;margin-top:20px;text-align:center">
+          <div id="formSuccessMessage"
+            style="display:none;background:#f0fdf4;border:1.5px solid #86efac;border-radius:10px;padding:20px;margin-top:20px;text-align:center">
             <div style="font-size:24px;margin-bottom:6px">✓</div>
             <h4 style="color:#166534;font-size:18px;font-weight:800;margin-bottom:6px">Thank You! Enquiry Recorded.</h4>
             <p style="font-size:13.5px;color:#15803d;line-height:1.6;margin-bottom:14px" id="successDetailsText">
               Our operations manager will contact you shortly. You can also connect immediately on WhatsApp.
             </p>
-            <a id="btnQuickWhatsApp" href="https://wa.me/918106884422" target="_blank" class="btn btn-orange" style="font-size:13px;padding:8px 18px">
+            <a id="btnQuickWhatsApp" href="https://wa.me/918106884422" target="_blank" class="btn btn-orange"
+              style="font-size:13px;padding:8px 18px">
               💬 Open in WhatsApp
             </a>
           </div>
@@ -2655,15 +3017,22 @@
       <div class="footer-grid">
         <div>
           <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px">
-            <img src="images/logo_icon.jpg" alt="Server World Logo" style="width:48px;height:48px;border-radius:50%;object-fit:contain;background:#fff;padding:2px">
+            <img src="images/logo_icon.jpg" alt="Server World Logo"
+              style="width:48px;height:48px;border-radius:50%;object-fit:contain;background:#fff;padding:2px">
             <div class="footer-brand-title" style="margin-bottom:0">Server <span>World</span></div>
           </div>
           <p class="footer-text">
-            Server World is a premier examination infrastructure and CBT &amp; PBT test center network. Delivering reliable test center booking, uninterrupted power, 100% CCTV surveillance, and certified manpower across Pan India.
+            Server World is a premier examination infrastructure and CBT &amp; PBT test center network. Delivering
+            reliable test center booking, uninterrupted power, 100% CCTV surveillance, and certified manpower across Pan
+            India.
           </p>
           <div style="display:flex;gap:10px;align-items:center">
-            <span style="background:rgba(255,255,255,0.1);padding:6px 12px;border-radius:6px;font-size:12px;color:#cbd5e1">Pan India Service</span>
-            <span style="background:rgba(255,255,255,0.1);padding:6px 12px;border-radius:6px;font-size:12px;color:#cbd5e1">CBT &amp; PBT Exams</span>
+            <span
+              style="background:rgba(255,255,255,0.1);padding:6px 12px;border-radius:6px;font-size:12px;color:#cbd5e1">Pan
+              India Service</span>
+            <span
+              style="background:rgba(255,255,255,0.1);padding:6px 12px;border-radius:6px;font-size:12px;color:#cbd5e1">CBT
+              &amp; PBT Exams</span>
           </div>
         </div>
 
@@ -2698,10 +3067,12 @@
           <p style="font-size:13px;color:#94a3b8;line-height:1.6;margin-bottom:14px">
             Experience our candidate Computer-Based Test portal with real question papers, timer, and scorecards.
           </p>
-          <a href="student_login.html" class="btn btn-blue" style="width:100%;font-size:13px;padding:10px 16px;margin-bottom:8px" title="Candidate Portal Login">
+          <a href="student_login.html" class="btn btn-blue"
+            style="width:100%;font-size:13px;padding:10px 16px;margin-bottom:8px" title="Candidate Portal Login">
             🔑 Candidate Portal Login ↗
           </a>
-          <a href="#contact" class="btn btn-outline" style="width:100%;font-size:13px;padding:8px 16px;background:rgba(255,255,255,0.08);color:#fff;border-color:rgba(255,255,255,0.25)">
+          <a href="#contact" class="btn btn-outline"
+            style="width:100%;font-size:13px;padding:8px 16px;background:rgba(255,255,255,0.08);color:#fff;border-color:rgba(255,255,255,0.25)">
             📅 Book a Free Demo
           </a>
           <div style="margin-top:16px;font-size:12px;color:#64748b">
@@ -2730,10 +3101,12 @@
       <a href="tel:+918106884422" class="btn btn-outline" style="padding:8px 8px;font-size:12px">
         📞 Call
       </a>
-      <a href="https://wa.me/918106884422?text=Hello%20ServerWorld%2C%20I%20want%20to%20book%20a%20test%20center" target="_blank" class="btn btn-orange" style="padding:8px 8px;font-size:12px">
+      <a href="https://wa.me/918106884422?text=Hello%20ServerWorld%2C%20I%20want%20to%20book%20a%20test%20center"
+        target="_blank" class="btn btn-orange" style="padding:8px 8px;font-size:12px">
         💬 Chat
       </a>
-      <a href="student_login.html" class="btn btn-outline" style="padding:8px 8px;font-size:12px;color:var(--primary);border-color:#93c5fd">
+      <a href="student_login.html" class="btn btn-outline"
+        style="padding:8px 8px;font-size:12px;color:var(--primary);border-color:#93c5fd">
         🔑 Login
       </a>
       <a href="#contact" class="btn btn-blue" style="padding:8px 8px;font-size:12px">
@@ -2746,7 +3119,8 @@
   <div class="modal-overlay" id="lightboxModal" onclick="closeLightbox(event)">
     <div class="modal-card" style="padding:14px;max-width:820px" onclick="event.stopPropagation()">
       <button class="modal-close-btn" onclick="closeLightbox()">&times;</button>
-      <img id="lightboxImage" src="" alt="Enlarged Facility Photograph" style="border-radius:10px;width:100%;max-height:70vh;object-fit:contain;background:#000">
+      <img id="lightboxImage" src="" alt="Enlarged Facility Photograph"
+        style="border-radius:10px;width:100%;max-height:70vh;object-fit:contain;background:#000">
       <div id="lightboxCaption" style="font-size:14px;font-weight:700;color:var(--dark);padding:12px 6px 4px 6px"></div>
     </div>
   </div>
@@ -2755,7 +3129,9 @@
   <div class="modal-overlay" id="policyModal" onclick="closePolicyModal(event)">
     <div class="modal-card" onclick="event.stopPropagation()">
       <button class="modal-close-btn" onclick="closePolicyModal()">&times;</button>
-      <h3 id="policyModalTitle" style="font-family:var(--font-display);font-size:22px;color:var(--primary-dark);margin-bottom:12px">Policy Information</h3>
+      <h3 id="policyModalTitle"
+        style="font-family:var(--font-display);font-size:22px;color:var(--primary-dark);margin-bottom:12px">Policy
+        Information</h3>
       <div id="policyModalContent" style="font-size:13.5px;color:var(--slate);line-height:1.65">
         <!-- Injected via JS -->
       </div>
@@ -2769,7 +3145,7 @@
     // Mobile navigation toggle
     const mobileMenuBtn = document.getElementById('mobileMenuBtn');
     const navMenu = document.getElementById('navMenu');
-    if(mobileMenuBtn && navMenu){
+    if (mobileMenuBtn && navMenu) {
       mobileMenuBtn.addEventListener('click', () => {
         navMenu.classList.toggle('open');
       });
@@ -2789,8 +3165,8 @@
         const sectionTop = current.offsetTop - 120;
         const sectionId = current.getAttribute('id');
         const navLink = document.querySelector('.nav-link[href*=' + sectionId + ']');
-        if(navLink){
-          if(scrollY > sectionTop && scrollY <= sectionTop + sectionHeight){
+        if (navLink) {
+          if (scrollY > sectionTop && scrollY <= sectionTop + sectionHeight) {
             document.querySelectorAll('.nav-link').forEach(l => l.classList.remove('active'));
             navLink.classList.add('active');
           }
@@ -2799,13 +3175,13 @@
     });
 
     // Gallery Category Filtering
-    function filterGallery(cat){
+    function filterGallery(cat) {
       document.querySelectorAll('.gallery-filter-btn').forEach(btn => btn.classList.remove('active'));
       event.target.classList.add('active');
 
       const items = document.querySelectorAll('.gallery-item');
       items.forEach(item => {
-        if(cat === 'all' || item.getAttribute('data-cat') === cat){
+        if (cat === 'all' || item.getAttribute('data-cat') === cat) {
           item.style.display = 'block';
         } else {
           item.style.display = 'none';
@@ -2814,23 +3190,23 @@
     }
 
     // Lightbox handlers
-    function openLightbox(src, caption){
+    function openLightbox(src, caption) {
       const modal = document.getElementById('lightboxModal');
       const img = document.getElementById('lightboxImage');
       const cap = document.getElementById('lightboxCaption');
-      if(modal && img){
+      if (modal && img) {
         img.src = src;
         cap.innerText = caption || 'Server World Facility Photograph';
         modal.style.display = 'flex';
       }
     }
-    function closeLightbox(){
+    function closeLightbox() {
       const modal = document.getElementById('lightboxModal');
-      if(modal) modal.style.display = 'none';
+      if (modal) modal.style.display = 'none';
     }
 
     // Booking enquiry form submission handler
-    async function handleEnquirySubmit(e){
+    async function handleEnquirySubmit(e) {
       e.preventDefault();
       const name = document.getElementById('clientName').value.trim();
       const org = document.getElementById('clientOrg').value.trim();
@@ -2847,7 +3223,7 @@
       const waBtn = document.getElementById('btnQuickWhatsApp');
 
       // Save to Supabase Cloud Database
-      if(typeof dbSaveEnquiry === 'function'){
+      if (typeof dbSaveEnquiry === 'function') {
         try {
           dbSaveEnquiry({
             name: name,
@@ -2859,7 +3235,7 @@
             target_date: date || 'Immediate',
             message: message
           });
-        } catch(err){
+        } catch (err) {
           console.warn('Enquiry save warning:', err);
         }
       }
@@ -2908,21 +3284,21 @@
       }
     };
 
-    function openPolicyModal(type){
+    function openPolicyModal(type) {
       const modal = document.getElementById('policyModal');
       const title = document.getElementById('policyModalTitle');
       const content = document.getElementById('policyModalContent');
-      if(modal && policyData[type]){
+      if (modal && policyData[type]) {
         title.innerText = policyData[type].title;
         content.innerHTML = policyData[type].content;
         modal.style.display = 'flex';
       }
     }
-    function closePolicyModal(){
+    function closePolicyModal() {
       const modal = document.getElementById('policyModal');
-      if(modal) modal.style.display = 'none';
+      if (modal) modal.style.display = 'none';
     }
   </script>
 </body>
-</html>
 
+</html>
