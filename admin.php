@@ -360,8 +360,12 @@ function swFindUnverifiedQuestions($questions){
     $qStem = trim($qq['q'] ?? '');
     $qOpts = $qq['opts'] ?? [];
     $hasOptImgs = !empty($qq['optionImages']) && count(array_filter($qq['optionImages'])) === 4;
-    $isBlank = (($qq['type'] ?? '') === 'blank');
-    if($qStem === '' || (!$isBlank && !$hasOptImgs && count($qOpts) < 4) || (($qq['review_status'] ?? '') === 'needs_review')){
+    $qt = strtoupper(trim((string)($qq['questionType'] ?? '')));
+    $isBlank = (($qq['type'] ?? '') === 'blank') || in_array($qt, ['DESCRIPTIVE', 'FILL_IN_THE_BLANK'], true);
+    $isTrueFalse = ($qt === 'TRUE_FALSE');
+    $hasStemOrImg = ($qStem !== '' || !empty($qq['image']));
+    $missingOpts = $isBlank ? false : ($isTrueFalse ? count($qOpts) < 2 : (!$hasOptImgs && count($qOpts) < 4));
+    if(!$hasStemOrImg || $missingOpts || (($qq['review_status'] ?? '') === 'needs_review')){
       $unverified[] = 'Q'.($qq['num'] ?? ($qi + 1));
     }
   }
@@ -512,6 +516,139 @@ if(isset($_GET['api']) && $_GET['api'] === '1'){
     exit;
   }
 
+  if($apiAction === 'get_scribe_accommodations'){
+    $filterRoll = trim((string)($payload['roll'] ?? $_GET['roll'] ?? ''));
+    $filterExamId = intval($payload['examId'] ?? $_GET['examId'] ?? 0);
+    echo json_encode([
+      'success' => true,
+      'accommodations' => ExamDB::getAllAccommodations(),
+      'auditLog' => ExamDB::getAccommodationAuditLog($filterRoll, $filterExamId, 100)
+    ], JSON_UNESCAPED_UNICODE);
+    exit;
+  }
+
+  if($apiAction === 'save_scribe_extra_time'){
+    $roll = trim((string)($payload['roll'] ?? ''));
+    $examId = intval($payload['examId'] ?? 0);
+    $extraMinutesRaw = $payload['extraMinutes'] ?? null;
+    $scribeEnabled = array_key_exists('scribeEnabled', $payload) ? (bool)$payload['scribeEnabled'] : true;
+    $reason = trim((string)($payload['reason'] ?? ''));
+
+    if($roll === '' || $examId <= 0){
+      http_response_code(400);
+      echo json_encode(['success' => false, 'error' => 'Valid candidate roll and examId are required.']);
+      exit;
+    }
+    if($extraMinutesRaw === null || filter_var($extraMinutesRaw, FILTER_VALIDATE_INT) === false){
+      http_response_code(400);
+      echo json_encode(['success' => false, 'error' => 'Extra minutes must be an integer between 0 and 180.']);
+      exit;
+    }
+    $extraMinutes = intval($extraMinutesRaw);
+    if($extraMinutes < 0 || $extraMinutes > 180){
+      http_response_code(400);
+      echo json_encode(['success' => false, 'error' => 'Extra minutes must be between 0 and 180.']);
+      exit;
+    }
+
+    $currProfiles = file_exists($profilesFile) ? json_decode(file_get_contents($profilesFile), true) : [];
+    if(!is_array($currProfiles)) $currProfiles = [];
+    $candExists = false;
+    foreach($currProfiles as $p){
+      $pRoll = trim((string)($p['roll'] ?? $p['username'] ?? ''));
+      $pUser = trim((string)($p['username'] ?? $p['roll'] ?? ''));
+      if(strcasecmp($pRoll, $roll) === 0 || strcasecmp($pUser, $roll) === 0){
+        $candExists = true;
+        break;
+      }
+    }
+    if(!$candExists){
+      http_response_code(404);
+      echo json_encode(['success' => false, 'error' => 'Candidate not found.']);
+      exit;
+    }
+
+    $targetExam = ExamDB::getExamById($examId);
+    if(!$targetExam){
+      http_response_code(404);
+      echo json_encode(['success' => false, 'error' => 'Examination not found.']);
+      exit;
+    }
+
+    $adminActor = !empty($_SESSION['admin']) ? 'admin_session' : 'admin_api';
+    $res = ExamDB::setCandidateExamAccommodation($roll, $examId, $extraMinutes, $scribeEnabled, $reason, $adminActor);
+    if(empty($res['success'])){
+      http_response_code(400);
+      echo json_encode(['success' => false, 'error' => $res['error'] ?? 'Failed to save accommodation.']);
+      exit;
+    }
+
+    echo json_encode([
+      'success' => true,
+      'accommodation' => $res['accommodation'],
+      'accommodations' => ExamDB::getAllAccommodations(),
+      'auditLog' => ExamDB::getAccommodationAuditLog($roll, 0, 50)
+    ], JSON_UNESCAPED_UNICODE);
+    exit;
+  }
+
+  if($apiAction === 'get_recovery_attempts'){
+    echo json_encode([
+      'success' => true,
+      'lockedAttempts' => ExamDB::getLockedRecoveryAttempts(),
+      'auditLog' => ExamDB::getRecoveryAuditLog(100)
+    ], JSON_UNESCAPED_UNICODE);
+    exit;
+  }
+
+  if($apiAction === 'approve_recovery'){
+    if(($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST'){
+      http_response_code(405);
+      echo json_encode(['success' => false, 'error' => 'Method not allowed. Use POST with CSRF token.']);
+      exit;
+    }
+    $token = trim((string)($payload['token'] ?? ''));
+    $reason = trim((string)($payload['reason'] ?? ''));
+    $adminActor = !empty($_SESSION['admin']) ? 'admin_session' : 'admin_api';
+    $res = ExamDB::approveAttemptRecovery($token, $adminActor, $reason);
+    if(empty($res['success'])){
+      http_response_code(intval($res['httpCode'] ?? 400));
+      echo json_encode(['success' => false, 'error' => $res['error'] ?? 'Failed to approve recovery.']);
+      exit;
+    }
+    echo json_encode([
+      'success' => true,
+      'recovery' => $res,
+      'lockedAttempts' => ExamDB::getLockedRecoveryAttempts(),
+      'auditLog' => ExamDB::getRecoveryAuditLog(100)
+    ], JSON_UNESCAPED_UNICODE);
+    exit;
+  }
+
+  if($apiAction === 'reject_recovery'){
+    if(($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST'){
+      http_response_code(405);
+      echo json_encode(['success' => false, 'error' => 'Method not allowed. Use POST with CSRF token.']);
+      exit;
+    }
+    $token = trim((string)($payload['token'] ?? ''));
+    $reason = trim((string)($payload['reason'] ?? ''));
+    $adminActor = !empty($_SESSION['admin']) ? 'admin_session' : 'admin_api';
+    $res = ExamDB::rejectAttemptRecovery($token, $adminActor, $reason);
+    if(empty($res['success'])){
+      http_response_code(intval($res['httpCode'] ?? 400));
+      echo json_encode(['success' => false, 'error' => $res['error'] ?? 'Failed to reject recovery.']);
+      exit;
+    }
+    echo json_encode([
+      'success' => true,
+      'recovery' => $res,
+      'lockedAttempts' => ExamDB::getLockedRecoveryAttempts(),
+      'auditLog' => ExamDB::getRecoveryAuditLog(100)
+    ], JSON_UNESCAPED_UNICODE);
+    exit;
+  }
+
   if($apiAction === 'ocr_pages'){
     if(!swIsLocalRequest()){
       http_response_code(403);
@@ -527,6 +664,28 @@ if(isset($_GET['api']) && $_GET['api'] === '1'){
     $ocrRes = swRunLocalPaddleOcr($pages);
     http_response_code(intval($ocrRes['httpStatus'] ?? 500));
     echo json_encode($ocrRes['body'], JSON_UNESCAPED_UNICODE);
+    exit;
+  }
+
+  if($apiAction === 'ai_structure_pdf'){
+    if(!swIsLocalRequest()){
+      http_response_code(403);
+      echo json_encode(['success' => false, 'error' => 'AI structuring is restricted to local server requests.']);
+      exit;
+    }
+    $pdfB64 = $payload['pdf_base64'] ?? '';
+    $modelName = is_string($payload['model'] ?? null) ? trim($payload['model']) : 'gemini-2.5-flash';
+    $parserName = is_string($payload['parser'] ?? null) ? strtolower(trim($payload['parser'])) : 'docling';
+    $pagesRange = is_string($payload['pages'] ?? null) ? trim($payload['pages']) : 'all';
+    $useGemini = array_key_exists('use_gemini', $payload) ? (bool)$payload['use_gemini'] : ($parserName !== 'mineru');
+    $aiRes = swRunLocalAiStructurer($pdfB64, [
+      'model' => $modelName,
+      'parser' => $parserName,
+      'pages' => $pagesRange,
+      'use_gemini' => $useGemini
+    ]);
+    http_response_code(intval($aiRes['httpStatus'] ?? 500));
+    echo json_encode($aiRes['body'], JSON_UNESCAPED_UNICODE);
     exit;
   }
 
@@ -739,6 +898,295 @@ function swRunLocalPaddleOcr(array $pages, array $options = []): array {
         'peak_memory_mb' => $workerData['peak_memory_mb'] ?? null,
         'pages' => $sanitizedPages,
         'error' => $workerData['error'] ?? null
+      ]
+    ];
+  } finally {
+    swCleanupTempDir($tempDir);
+  }
+}
+
+function swConvertLocalImageToDataUri($path, string $allowedDir): string {
+  if(!is_string($path) || $path === '') return is_string($path) ? $path : '';
+  if(strpos($path, 'data:') === 0 || preg_match('#^(https?://|media\.php\?)#i', $path)){
+    return $path;
+  }
+  $realAllowed = realpath($allowedDir);
+  $realFile = realpath($path);
+  if($realAllowed === false || $realFile === false || !is_file($realFile)){
+    return '';
+  }
+  $prefix = rtrim($realAllowed, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+  if(stripos($realFile, $prefix) !== 0){
+    return '';
+  }
+  $raw = @file_get_contents($realFile);
+  if($raw === false || $raw === ''){
+    return '';
+  }
+  $mime = 'image/png';
+  if(substr($raw, 0, 3) === "\xFF\xD8\xFF") $mime = 'image/jpeg';
+  return 'data:' . $mime . ';base64,' . base64_encode($raw);
+}
+
+function swEmbedResolvedQuestionImages(array $questions, string $allowedDir): array {
+  foreach($questions as &$q){
+    if(!is_array($q)) continue;
+    if(!empty($q['image']) && is_string($q['image'])){
+      $converted = swConvertLocalImageToDataUri($q['image'], $allowedDir);
+      if($converted !== ''){
+        $q['image'] = $converted;
+      } else {
+        unset($q['image']);
+      }
+    }
+    if(!empty($q['optionImages']) && is_array($q['optionImages'])){
+      foreach($q['optionImages'] as $oi => $ov){
+        if(is_string($ov) && $ov !== ''){
+          $q['optionImages'][$oi] = swConvertLocalImageToDataUri($ov, $allowedDir);
+        }
+      }
+    }
+    if(!empty($q['content_blocks']) && is_array($q['content_blocks'])){
+      $newBlocks = [];
+      foreach($q['content_blocks'] as $blk){
+        if(is_array($blk) && ($blk['type'] ?? '') === 'IMAGE' && is_string($blk['value'] ?? null)){
+          $converted = swConvertLocalImageToDataUri($blk['value'], $allowedDir);
+          if($converted === '') continue;
+          $blk['value'] = $converted;
+        }
+        $newBlocks[] = $blk;
+      }
+      $q['content_blocks'] = $newBlocks;
+    }
+    if(!empty($q['options_structured']) && is_array($q['options_structured'])){
+      foreach($q['options_structured'] as $oi => $oblks){
+        if(!is_array($oblks)) continue;
+        $newOblks = [];
+        foreach($oblks as $blk){
+          if(is_array($blk) && ($blk['type'] ?? '') === 'IMAGE' && is_string($blk['value'] ?? null)){
+            $converted = swConvertLocalImageToDataUri($blk['value'], $allowedDir);
+            if($converted === '') continue;
+            $blk['value'] = $converted;
+          }
+          $newOblks[] = $blk;
+        }
+        $q['options_structured'][$oi] = $newOblks;
+      }
+    }
+  }
+  unset($q);
+  return $questions;
+}
+
+function swRunLocalAiStructurer($pdfBase64, array $options = []): array {
+  $pythonExe = $options['pythonExe'] ?? 'D:\\ServerWorld_AI_Lab\\.venv\\Scripts\\python.exe';
+  $workerScript = $options['workerScript'] ?? 'D:\\ServerWorld_AI_Lab\\ai_structurer.py';
+  $maxPdfBytes = intval($options['maxPdfBytes'] ?? (25 * 1024 * 1024));
+  $timeoutSec = intval($options['timeoutSec'] ?? 240);
+  $geminiTimeout = intval($options['geminiTimeoutSec'] ?? 120);
+  $modelRaw = trim((string)($options['model'] ?? 'gemini-2.5-flash'));
+  $modelName = preg_match('/^[a-zA-Z0-9._-]{2,64}$/', $modelRaw) ? $modelRaw : 'gemini-2.5-flash';
+  $parserRaw = strtolower(trim((string)($options['parser'] ?? 'docling')));
+  if(!in_array($parserRaw, ['docling', 'mineru'], true)){
+    return [
+      'httpStatus' => 400,
+      'body' => ['success' => false, 'error_code' => 'INVALID_PARSER', 'error' => 'Unsupported parser selection.']
+    ];
+  }
+  $pagesRaw = trim((string)($options['pages'] ?? 'all'));
+  if($pagesRaw === '') $pagesRaw = 'all';
+  if($pagesRaw !== 'all' && !preg_match('/^\d{1,4}(?:-\d{1,4})?(?:,\d{1,4}(?:-\d{1,4})?)*$/', $pagesRaw)){
+    return [
+      'httpStatus' => 400,
+      'body' => ['success' => false, 'error_code' => 'INVALID_PAGES', 'error' => 'Invalid page range format. Use "all" or e.g. "1-5".']
+    ];
+  }
+  $useGemini = array_key_exists('use_gemini', $options) ? (bool)$options['use_gemini'] : ($parserRaw !== 'mineru');
+
+  if(!is_file($pythonExe) || !is_file($workerScript)){
+    return [
+      'httpStatus' => 503,
+      'body' => [
+        'success' => false,
+        'error' => 'Local AI structuring worker is unavailable.',
+        'error_code' => 'WORKER_UNAVAILABLE',
+        'worker_available' => false
+      ]
+    ];
+  }
+
+  if(!is_string($pdfBase64) || trim($pdfBase64) === ''){
+    return [
+      'httpStatus' => 400,
+      'body' => ['success' => false, 'error_code' => 'INVALID_PDF', 'error' => 'Missing PDF payload.']
+    ];
+  }
+
+  $b64 = trim($pdfBase64);
+  if(strpos($b64, 'data:') === 0){
+    if(!preg_match('/^data:application\/pdf;base64,(.+)$/is', $b64, $m)){
+      return [
+        'httpStatus' => 400,
+        'body' => ['success' => false, 'error_code' => 'INVALID_PDF', 'error' => 'Only PDF data URLs are allowed.']
+      ];
+    }
+    $b64 = $m[1];
+  }
+
+  $binary = base64_decode(preg_replace('/\s+/', '', $b64), true);
+  if($binary === false || strlen($binary) === 0){
+    return [
+      'httpStatus' => 400,
+      'body' => ['success' => false, 'error_code' => 'INVALID_PDF', 'error' => 'Invalid base64 PDF payload.']
+    ];
+  }
+  if(strlen($binary) > $maxPdfBytes){
+    return [
+      'httpStatus' => 413,
+      'body' => ['success' => false, 'error_code' => 'PDF_TOO_LARGE', 'error' => 'PDF exceeds maximum allowed size (25 MB).']
+    ];
+  }
+  if(substr($binary, 0, 5) !== '%PDF-'){
+    return [
+      'httpStatus' => 400,
+      'body' => ['success' => false, 'error_code' => 'INVALID_PDF', 'error' => 'Invalid PDF signature.']
+    ];
+  }
+
+  $tempDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'sw_ai_' . bin2hex(random_bytes(8));
+  if(!@mkdir($tempDir, 0700, true)){
+    return [
+      'httpStatus' => 500,
+      'body' => ['success' => false, 'error_code' => 'TEMP_DIR_ERROR', 'error' => 'Failed to create temporary AI workspace.']
+    ];
+  }
+
+  try {
+    $pdfFile = $tempDir . DIRECTORY_SEPARATOR . 'input.pdf';
+    $outputJsonPath = $tempDir . DIRECTORY_SEPARATOR . 'output.json';
+    $imageDir = $tempDir . DIRECTORY_SEPARATOR . 'images';
+    @mkdir($imageDir, 0700, true);
+    if(@file_put_contents($pdfFile, $binary) === false){
+      return [
+        'httpStatus' => 500,
+        'body' => ['success' => false, 'error_code' => 'TEMP_WRITE_ERROR', 'error' => 'Failed to stage temporary PDF.']
+      ];
+    }
+
+    $stdoutLog = $tempDir . DIRECTORY_SEPARATOR . 'worker_stdout.log';
+    $stderrLog = $tempDir . DIRECTORY_SEPARATOR . 'worker_stderr.log';
+    $cmd = [
+      $pythonExe,
+      $workerScript,
+      '--input', $pdfFile,
+      '--output', $outputJsonPath,
+      '--parser', $parserRaw,
+      '--pages', $pagesRaw,
+      '--image-dir', $imageDir,
+      '--model', $modelName,
+      '--timeout', strval($geminiTimeout)
+    ];
+    if(!$useGemini){
+      $cmd[] = '--no-gemini';
+    }
+    $descriptors = [
+      0 => ['pipe', 'r'],
+      1 => ['file', $stdoutLog, 'w'],
+      2 => ['file', $stderrLog, 'w']
+    ];
+    $proc = @proc_open($cmd, $descriptors, $pipes, dirname($workerScript));
+    if(!is_resource($proc)){
+      return [
+        'httpStatus' => 500,
+        'body' => ['success' => false, 'error_code' => 'SPAWN_FAILED', 'error' => 'Failed to start AI structuring worker.']
+      ];
+    }
+    @fclose($pipes[0]);
+
+    if(function_exists('set_time_limit')){
+      @set_time_limit($timeoutSec + 30);
+    }
+
+    $start = microtime(true);
+    $timedOut = false;
+    while(true){
+      $status = proc_get_status($proc);
+      if(!$status['running']){
+        break;
+      }
+      if((microtime(true) - $start) >= $timeoutSec){
+        $timedOut = true;
+        $pid = intval($status['pid'] ?? 0);
+        @proc_terminate($proc);
+        if(stripos(PHP_OS, 'WIN') === 0 && $pid > 0){
+          @exec('taskkill /F /T /PID ' . $pid . ' 2>NUL');
+        }
+        break;
+      }
+      usleep(100000);
+    }
+
+    $exitCode = proc_close($proc);
+    $stdout = is_file($stdoutLog) ? (@file_get_contents($stdoutLog) ?: '') : '';
+    if($timedOut){
+      return [
+        'httpStatus' => 504,
+        'body' => [
+          'success' => false,
+          'timed_out' => true,
+          'error_code' => 'GEMINI_TIMEOUT',
+          'error' => "AI structuring worker timed out after {$timeoutSec}s."
+        ]
+      ];
+    }
+
+    $workerJsonRaw = is_file($outputJsonPath) ? @file_get_contents($outputJsonPath) : $stdout;
+    $workerData = is_string($workerJsonRaw) ? json_decode($workerJsonRaw, true) : null;
+    if(!is_array($workerData)){
+      return [
+        'httpStatus' => 502,
+        'body' => [
+          'success' => false,
+          'error_code' => 'INVALID_WORKER_OUTPUT',
+          'error' => 'AI structuring worker returned invalid JSON output.',
+          'exit_code' => $exitCode
+        ]
+      ];
+    }
+
+    if(empty($workerData['ok'])){
+      $errCode = $workerData['error_code'] ?? 'AI_STRUCTURING_ERROR';
+      $httpStatus = 500;
+      if($errCode === 'INVALID_PDF' || $errCode === 'INVALID_PARSER') $httpStatus = 400;
+      elseif($errCode === 'MISSING_API_KEY') $httpStatus = 503;
+      elseif($errCode === 'GEMINI_TIMEOUT') $httpStatus = 504;
+      elseif(in_array($errCode, ['GEMINI_API_ERROR', 'DOCLING_PARSE_ERROR', 'MINERU_PARSE_ERROR', 'INVALID_MODEL_RESPONSE', 'EMPTY_DOCUMENT'], true)) $httpStatus = 502;
+      return [
+        'httpStatus' => $httpStatus,
+        'body' => [
+          'success' => false,
+          'error_code' => $errCode,
+          'error' => $workerData['error'] ?? 'AI structuring failed.'
+        ]
+      ];
+    }
+
+    $rawQuestions = is_array($workerData['serverworld_questions'] ?? null)
+      ? $workerData['serverworld_questions']
+      : (is_array($workerData['questions'] ?? null) ? $workerData['questions'] : []);
+    $questionsWithImages = swEmbedResolvedQuestionImages($rawQuestions, $imageDir);
+
+    return [
+      'httpStatus' => 200,
+      'body' => [
+        'success' => true,
+        'parser' => $workerData['parser'] ?? $parserRaw,
+        'model' => $workerData['model'] ?? null,
+        'elapsed_ms' => $workerData['elapsed_ms'] ?? null,
+        'docling' => $workerData['docling'] ?? null,
+        'parser_meta' => $workerData['parser_meta'] ?? null,
+        'paper_title' => $workerData['paper_title'] ?? null,
+        'questions' => $questionsWithImages
       ]
     ];
   } finally {

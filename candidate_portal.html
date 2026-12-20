@@ -3360,7 +3360,7 @@ body{background:var(--bg);color:var(--dark);min-height:100vh;display:flex;flex-d
       <div class="ServerWorld-inst-prose">
         <b style="font-size:14px">Please read the instructions carefully</b><br><br>
         <b style="font-size:13px">General Instructions:</b><br><br>
-        1. Total duration of examination is <b id="instrDuration">15</b> minutes.<br>
+        1. Total duration of examination is <b id="instrDuration">15</b> minutes.<span id="instrScribeNotice" style="display:none;margin-left:8px;background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:4px;font-size:12px;font-weight:700;border:1px solid #fcd34d"></span><br>
         2. Total questions in this paper: <b id="instrQCount">10</b> questions.<br>
         3. The clock will be set at the server. The countdown timer in the top right corner of screen will display the remaining time available for you to complete the examination. When the timer reaches zero, the examination will end by itself. You will not be required to end or submit your examination.<br>
         4. The Question Palette displayed on the right side of screen will show the status of each question using one of the following symbols:<br>
@@ -3472,6 +3472,7 @@ body{background:var(--bg);color:var(--dark);min-height:100vh;display:flex;flex-d
         <div class="mtz-exam-subtitle" id="ServerWorldQProgress">Question 1 of 30</div>
       </div>
       <div class="mtz-topbar-right">
+        <span id="swSyncStatusPill" style="font-size:11.5px;font-weight:700;padding:4px 10px;border-radius:6px;background:#dcfce7;color:#15803d;border:1px solid #86efac;white-space:nowrap">🟢 Connected</span>
         <div class="mtz-timer-pill" id="ServerWorldTimeLeft">59:56</div>
         <button type="button" onclick="showExamInstructionsModal()" class="mtz-btn-link" title="Read Instructions">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
@@ -4759,11 +4760,11 @@ function downloadCurrentResultCSV(targetResult){
       if(userAnsIdx !== null && userAnsIdx !== undefined && opts[userAnsIdx] !== undefined){
         userAnsText = String.fromCharCode(65 + parseInt(userAnsIdx, 10)) + '. ' + opts[userAnsIdx];
       } else if(userAnsIdx !== null && userAnsIdx !== undefined && userAnsIdx !== ''){
-        userAnsText = 'Option ' + userAnsIdx;
+        userAnsText = (sol.type === 'blank' || opts.length === 0) ? String(userAnsIdx) : ('Option ' + userAnsIdx);
       }
-      let corrAns = sol.correctAns || '';
+      let corrAns = sol.correctText || sol.correctAns || '';
       let corrAnsText = corrAns;
-      if(corrAns.length === 1 && corrAns >= 'A' && corrAns <= 'Z'){
+      if(sol.type !== 'blank' && corrAns.length === 1 && corrAns >= 'A' && corrAns <= 'Z'){
         let cIdx = corrAns.charCodeAt(0) - 65;
         if(opts[cIdx] !== undefined){
           corrAnsText = corrAns + '. ' + opts[cIdx];
@@ -5506,9 +5507,21 @@ function launchServerWorld(idx, verifiedCode){
   $('ServerWorldPalName').innerText = candidateName;
   $('ServerWorldPalRoll').innerText = candidateRoll;
 
-  let dur = ServerWorldCurrentExam.duration || 15;
+  let baseDur = parseInt(ServerWorldCurrentExam.baseDuration || ServerWorldCurrentExam.duration || 15) || 15;
+  let extraMins = parseInt(ServerWorldCurrentExam.extraMinutes || 0) || 0;
+  let dur = baseDur + extraMins;
   let qLen = ServerWorldCurrentExam.questions.length;
   $('instrDuration').innerText = dur;
+  let scribeNotice = $('instrScribeNotice');
+  if(scribeNotice){
+    if(extraMins > 0){
+      scribeNotice.innerText = `⏱️ Scribe Accommodation: +${extraMins} min extra time included (Base: ${baseDur} min)`;
+      scribeNotice.style.display = 'inline-block';
+    } else {
+      scribeNotice.innerText = '';
+      scribeNotice.style.display = 'none';
+    }
+  }
   $('instrQCount').innerText = qLen;
 
   $('ServerWorldAgree').checked = false;
@@ -5522,6 +5535,7 @@ function launchServerWorld(idx, verifiedCode){
 }
 
 function closeServerWorld(){
+  stopServerWorldHeartbeat();
   stopFocusMonitoring();
   exitFullScreenMode();
   releaseExamWakeLock();
@@ -6053,11 +6067,21 @@ async function startServerWorldExam(){
     if(data.responses && typeof data.responses === 'object'){
       Object.keys(data.responses).forEach(qIdx => {
         let r = data.responses[qIdx];
-        if(r.selected !== null && r.selected !== undefined) ServerWorldAnswers[qIdx] = parseInt(r.selected);
+        if(r.selected !== null && r.selected !== undefined){
+          let qObj = ServerWorldQuestions[qIdx];
+          let isBlank = qObj && (qObj.type === 'blank' || qObj.topic === 'Fill in the Blanks' || (qObj.q && qObj.q.includes('__________')));
+          if(isBlank){
+            ServerWorldAnswers[qIdx] = String(r.selected);
+          } else {
+            let parsed = parseInt(r.selected);
+            ServerWorldAnswers[qIdx] = Number.isNaN(parsed) ? String(r.selected) : parsed;
+          }
+        }
         if(r.marked) ServerWorldMarked[qIdx] = true;
         ServerWorldVisited[qIdx] = true;
       });
     }
+    reconcileOfflineQueueIntoMemory(ServerWorldAttemptToken);
 
     if(data.tabSwitchCount !== undefined) ServerWorldTabSwitchCount = parseInt(data.tabSwitchCount) || 0;
     if(data.fullscreenExitCount !== undefined) ServerWorldFullscreenExitCount = parseInt(data.fullscreenExitCount) || 0;
@@ -6070,6 +6094,7 @@ async function startServerWorldExam(){
     $('ServerWorldExamPage').style.display = 'flex';
     loadServerWorldQuestions();
     startServerWorldTimer();
+    startServerWorldHeartbeat();
     initFocusMonitoring();
   } catch(e) {
     console.warn('PHP start_attempt unavailable, trying secure Supabase start-attempt:', e);
@@ -6108,27 +6133,256 @@ async function startServerWorldExam(){
   }
 }
 
-function autoSaveResponse(qIdx, selectedOption, isMarked){
-  if(!ServerWorldAttemptToken) return;
-  fetch('exam_api.php?action=save_response', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      token: ServerWorldAttemptToken,
-      qIndex: qIdx,
-      selectedOption: (selectedOption !== null && selectedOption !== undefined) ? selectedOption : null,
-      isMarked: !!isMarked,
-      tabSwitchCount: ServerWorldTabSwitchCount,
-      fullscreenExitCount: ServerWorldFullscreenExitCount,
-      focusEvents: ServerWorldFocusEvents
-    })
-  }).then(r => r.json()).then(data => {
+let ServerWorldHeartbeatTimer = null;
+let ServerWorldHeartbeatInFlight = false;
+let ServerWorldQueueFlushing = false;
+let ServerWorldAttemptLocked = false;
+let ServerWorldSubmissionInFlight = false;
+let ServerWorldQueueSeq = 0;
+
+function getOfflineQueueKey(token){
+  return 'sw_offline_queue_' + String(token || '');
+}
+
+function readOfflineQueue(token){
+  if(!token) return [];
+  try {
+    const raw = localStorage.getItem(getOfflineQueueKey(token));
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch(e) {
+    return [];
+  }
+}
+
+function writeOfflineQueue(token, list){
+  if(!token) return;
+  try {
+    if(!list || list.length === 0){
+      localStorage.removeItem(getOfflineQueueKey(token));
+    } else {
+      localStorage.setItem(getOfflineQueueKey(token), JSON.stringify(list));
+    }
+  } catch(e) {}
+}
+
+function updateSyncStatusPill(mode, pendingCount){
+  const pill = document.getElementById('swSyncStatusPill');
+  if(!pill) return;
+  const n = Number(pendingCount || 0);
+  if(mode === 'locked'){
+    pill.style.background = '#fee2e2';
+    pill.style.color = '#b91c1c';
+    pill.style.borderColor = '#fca5a5';
+    pill.innerText = '🔒 Locked for Recovery';
+  } else if(mode === 'offline'){
+    pill.style.background = '#fee2e2';
+    pill.style.color = '#b91c1c';
+    pill.style.borderColor = '#fca5a5';
+    pill.innerText = n > 0 ? `🔴 Offline (${n} pending — saved locally)` : '🔴 Offline (Reconnecting...)';
+  } else if(mode === 'syncing' || n > 0){
+    pill.style.background = '#fef3c7';
+    pill.style.color = '#92400e';
+    pill.style.borderColor = '#fcd34d';
+    pill.innerText = `🟡 Syncing (${n} pending)`;
+  } else {
+    pill.style.background = '#dcfce7';
+    pill.style.color = '#15803d';
+    pill.style.borderColor = '#86efac';
+    pill.innerText = '🟢 Connected';
+  }
+}
+
+function enqueuePendingResponse(token, qIdx, selectedOption, isMarked){
+  if(!token || ServerWorldAttemptLocked || ServerWorldSubmissionInFlight) return [];
+  const qList = readOfflineQueue(token);
+  const seq = ++ServerWorldQueueSeq;
+  const entry = {
+    qIndex: qIdx,
+    selectedOption: (selectedOption !== null && selectedOption !== undefined) ? selectedOption : null,
+    isMarked: !!isMarked,
+    seq
+  };
+  const existingIdx = qList.findIndex(item => Number(item.qIndex) === Number(qIdx));
+  if(existingIdx >= 0){
+    qList[existingIdx] = entry;
+  } else {
+    qList.push(entry);
+  }
+  writeOfflineQueue(token, qList);
+  updateSyncStatusPill(navigator.onLine === false ? 'offline' : 'syncing', qList.length);
+  return qList;
+}
+
+async function flushPendingResponses(tokenOverride){
+  const token = tokenOverride || ServerWorldAttemptToken;
+  if(!token || ServerWorldQueueFlushing || ServerWorldAttemptLocked) return { ok: true, flushed: 0, remaining: readOfflineQueue(token).length };
+  let queue = readOfflineQueue(token);
+  if(queue.length === 0){
+    updateSyncStatusPill(navigator.onLine === false ? 'offline' : 'online', 0);
+    return { ok: true, flushed: 0, remaining: 0 };
+  }
+  ServerWorldQueueFlushing = true;
+  updateSyncStatusPill('syncing', queue.length);
+  let flushed = 0;
+  try {
+    for(const item of queue){
+      const resp = await fetch('exam_api.php?action=save_response', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token,
+          qIndex: item.qIndex,
+          selectedOption: item.selectedOption,
+          isMarked: !!item.isMarked,
+          tabSwitchCount: ServerWorldTabSwitchCount,
+          fullscreenExitCount: ServerWorldFullscreenExitCount,
+          focusEvents: ServerWorldFocusEvents
+        })
+      });
+      const data = await resp.json();
+      if(data && data.expired){
+        stopServerWorldHeartbeat();
+        ServerWorldInternalDialogActive = true;
+        showExamToast('⏳ Examination time has expired. Submitting your examination now...', '⏳', 3000);
+        setTimeout(() => { executeFinalSubmit(); }, 800);
+        return { ok: false, expired: true, flushed, remaining: readOfflineQueue(token).length };
+      }
+      if(data && data.lockedRecovery){
+        handleAttemptRecoveryLock(data.error);
+        return { ok: false, lockedRecovery: true, flushed, remaining: readOfflineQueue(token).length };
+      }
+      if(!resp.ok || !data || !data.success){
+        throw new Error((data && data.error) || 'Save failed');
+      }
+      if(typeof data.remainingSeconds === 'number'){
+        ServerWorldTimeLeft = data.remainingSeconds;
+      }
+      // Remove ONLY this confirmed item if no newer edit superseded its seq
+      const currentQ = readOfflineQueue(token);
+      const updatedQ = currentQ.filter(qItem => !(Number(qItem.qIndex) === Number(item.qIndex) && Number(qItem.seq) === Number(item.seq)));
+      writeOfflineQueue(token, updatedQ);
+      flushed++;
+    }
+    const left = readOfflineQueue(token).length;
+    updateSyncStatusPill(left > 0 ? 'syncing' : 'online', left);
+    return { ok: left === 0, flushed, remaining: left };
+  } catch(err) {
+    const left = readOfflineQueue(token).length;
+    updateSyncStatusPill('offline', left);
+    return { ok: false, flushed, remaining: left, error: err && err.message };
+  } finally {
+    ServerWorldQueueFlushing = false;
+  }
+}
+
+function handleAttemptRecoveryLock(msg){
+  ServerWorldAttemptLocked = true;
+  stopServerWorldHeartbeat();
+  if(ServerWorldTimer) clearInterval(ServerWorldTimer);
+  updateSyncStatusPill('locked', 0);
+  ServerWorldInternalDialogActive = true;
+  alert('🔒 ' + (msg || 'Your examination pause allowance has been exhausted and the attempt is locked for administrator recovery approval.'));
+}
+
+async function sendExamHeartbeat(){
+  if(!ServerWorldAttemptToken || ServerWorldHeartbeatInFlight || ServerWorldAttemptLocked) return;
+  ServerWorldHeartbeatInFlight = true;
+  const token = ServerWorldAttemptToken;
+  try {
+    const resp = await fetch('exam_api.php?action=heartbeat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token })
+    });
+    const data = await resp.json();
+    if(data && data.alreadySubmitted){
+      stopServerWorldHeartbeat();
+      writeOfflineQueue(token, []);
+      return;
+    }
     if(data && data.expired){
+      stopServerWorldHeartbeat();
+      ServerWorldTimeLeft = 0;
       ServerWorldInternalDialogActive = true;
       showExamToast('⏳ Examination time has expired. Submitting your examination now...', '⏳', 3000);
       setTimeout(() => { executeFinalSubmit(); }, 800);
+      return;
     }
-  }).catch(err => console.warn('Autosave notice:', err));
+    if(data && data.lockedRecovery){
+      handleAttemptRecoveryLock(data.error);
+      return;
+    }
+    if(!resp.ok || !data || !data.success){
+      throw new Error((data && data.error) || 'Heartbeat failed');
+    }
+    if(typeof data.remainingSeconds === 'number'){
+      ServerWorldTimeLeft = data.remainingSeconds;
+      const tEl = document.getElementById('ServerWorldTimeLeft');
+      if(tEl){
+        const m = Math.floor(ServerWorldTimeLeft / 60);
+        const s = ServerWorldTimeLeft % 60;
+        tEl.innerText = (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+      }
+    }
+    const qLen = readOfflineQueue(token).length;
+    if(qLen > 0){
+      await flushPendingResponses(token);
+    } else {
+      updateSyncStatusPill('online', 0);
+    }
+  } catch(err) {
+    updateSyncStatusPill('offline', readOfflineQueue(token).length);
+  } finally {
+    ServerWorldHeartbeatInFlight = false;
+  }
+}
+
+function onExamNetworkOnline(){
+  if(!ServerWorldAttemptToken || ServerWorldAttemptLocked) return;
+  sendExamHeartbeat();
+  flushPendingResponses(ServerWorldAttemptToken);
+}
+
+function onExamNetworkOffline(){
+  if(!ServerWorldAttemptToken || ServerWorldAttemptLocked) return;
+  updateSyncStatusPill('offline', readOfflineQueue(ServerWorldAttemptToken).length);
+}
+
+function startServerWorldHeartbeat(){
+  stopServerWorldHeartbeat();
+  ServerWorldAttemptLocked = false;
+  if(!ServerWorldAttemptToken) return;
+  window.addEventListener('online', onExamNetworkOnline);
+  window.addEventListener('offline', onExamNetworkOffline);
+  updateSyncStatusPill(navigator.onLine === false ? 'offline' : 'online', readOfflineQueue(ServerWorldAttemptToken).length);
+  if(readOfflineQueue(ServerWorldAttemptToken).length > 0 && navigator.onLine !== false){
+    flushPendingResponses(ServerWorldAttemptToken);
+  }
+  ServerWorldHeartbeatTimer = setInterval(() => {
+    sendExamHeartbeat();
+  }, 15000);
+}
+
+function stopServerWorldHeartbeat(){
+  if(ServerWorldHeartbeatTimer){
+    clearInterval(ServerWorldHeartbeatTimer);
+    ServerWorldHeartbeatTimer = null;
+  }
+  ServerWorldHeartbeatInFlight = false;
+  window.removeEventListener('online', onExamNetworkOnline);
+  window.removeEventListener('offline', onExamNetworkOffline);
+}
+
+function autoSaveResponse(qIdx, selectedOption, isMarked){
+  if(!ServerWorldAttemptToken || ServerWorldAttemptLocked || ServerWorldSubmissionInFlight) return;
+  const token = ServerWorldAttemptToken;
+  const queued = enqueuePendingResponse(token, qIdx, selectedOption, isMarked);
+  if(navigator.onLine === false){
+    updateSyncStatusPill('offline', queued.length);
+    return;
+  }
+  flushPendingResponses(token);
 }
 
 function ServerWorldPrev(){
@@ -6598,19 +6852,47 @@ function closeSubmitConfirmModal(){
 }
 
 async function executeFinalSubmit(){
-  ServerWorldInternalDialogActive = true;
-  stopFocusMonitoring();
-  closeSubmitConfirmModal();
-  exitFullScreenMode();
-  releaseExamWakeLock();
-  if(ServerWorldTimer) clearInterval(ServerWorldTimer);
-
-  if(!ServerWorldAttemptToken){
-    fallbackLocalSubmit();
-    return;
-  }
-
+  if(ServerWorldSubmissionInFlight) return;
+  ServerWorldSubmissionInFlight = true;
   try {
+    if(!ServerWorldAttemptToken){
+      ServerWorldInternalDialogActive = true;
+      stopServerWorldHeartbeat();
+      stopFocusMonitoring();
+      closeSubmitConfirmModal();
+      exitFullScreenMode();
+      releaseExamWakeLock();
+      if(ServerWorldTimer) clearInterval(ServerWorldTimer);
+      fallbackLocalSubmit();
+      return;
+    }
+
+    if(readOfflineQueue(ServerWorldAttemptToken).length > 0){
+      if(navigator.onLine === false){
+        const pendingN = readOfflineQueue(ServerWorldAttemptToken).length;
+        closeSubmitConfirmModal();
+        updateSyncStatusPill('offline', pendingN);
+        alert(`⏳ Submission is waiting for synchronization: ${pendingN} answer(s) remain saved locally while offline. Please wait for connectivity to return and retry Submit.`);
+        return;
+      }
+      const flushRes = await flushPendingResponses(ServerWorldAttemptToken);
+      const remainingN = readOfflineQueue(ServerWorldAttemptToken).length;
+      if(!flushRes || !flushRes.ok || remainingN > 0){
+        closeSubmitConfirmModal();
+        updateSyncStatusPill('offline', remainingN);
+        alert(`⏳ Submission is waiting for synchronization: ${remainingN} answer(s) could not be confirmed by the server yet. Your answers are safely queued locally—please retry when connected.`);
+        return;
+      }
+    }
+
+    ServerWorldInternalDialogActive = true;
+    stopServerWorldHeartbeat();
+    stopFocusMonitoring();
+    closeSubmitConfirmModal();
+    exitFullScreenMode();
+    releaseExamWakeLock();
+    if(ServerWorldTimer) clearInterval(ServerWorldTimer);
+
     let resp = await fetch('exam_api.php?action=submit_attempt', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -6625,6 +6907,7 @@ async function executeFinalSubmit(){
     if(!data || typeof data.success !== 'boolean') throw new Error('Invalid API response');
     if(!data.success){
       if(data.alreadySubmitted){
+        writeOfflineQueue(ServerWorldAttemptToken, []);
         sessionStorage.removeItem('sw_active_attempt');
         ServerWorldAttemptToken = null;
         closeServerWorld();
@@ -6635,11 +6918,16 @@ async function executeFinalSubmit(){
         else switchTab('results');
         return;
       }
+      if(data.lockedRecovery || data.expired){
+        alert('⚠️ ' + formatApiError(data.error, 'Submission blocked by server policy.'));
+        return;
+      }
       alert(formatApiError(data.error, 'Submission failed.'));
       fallbackLocalSubmit();
       return;
     }
 
+    writeOfflineQueue(ServerWorldAttemptToken, []);
     sessionStorage.removeItem('sw_active_attempt');
     ServerWorldAttemptToken = null;
     closeServerWorld();
@@ -6687,10 +6975,18 @@ async function executeFinalSubmit(){
       } catch(sbErr) { console.error(sbErr); }
     }
     fallbackLocalSubmit();
+  } finally {
+    ServerWorldSubmissionInFlight = false;
   }
 }
 
 function fallbackLocalSubmit(){
+  if(ServerWorldAttemptToken && readOfflineQueue(ServerWorldAttemptToken).length > 0){
+    const pendingN = readOfflineQueue(ServerWorldAttemptToken).length;
+    updateSyncStatusPill('offline', pendingN);
+    alert(`⏳ Submission is waiting for synchronization: ${pendingN} answer(s) remain unsynchronized.`);
+    return;
+  }
   ServerWorldInternalDialogActive = true;
   stopFocusMonitoring();
   exitFullScreenMode();
@@ -7214,7 +7510,10 @@ function renderSolutionsContent(){
       else if(typeof item.userAns === 'string') uIdx = item.userAns.trim().toUpperCase().charCodeAt(0) - 65;
     }
 
-    let isAttempted = (uIdx !== null && uIdx !== undefined && !isNaN(uIdx) && uIdx >= 0);
+    let opts = item.opts || [];
+    let isTypedReview = (item.type === 'blank') || (opts.length === 0 && (item.correctText !== undefined || typeof item.userAns === 'string'));
+    let typedUserStr = (item.userAns !== null && item.userAns !== undefined) ? String(item.userAns).trim() : '';
+    let isAttempted = isTypedReview ? (typedUserStr !== '') : (uIdx !== null && uIdx !== undefined && !isNaN(uIdx) && uIdx >= 0);
     let isCorrect = !!item.isCorrect;
 
     // Status badge & border
@@ -7235,8 +7534,23 @@ function renderSolutionsContent(){
     let topicBadge = item.topic ? `<span class="exam-badge" style="background:#f1f5f9;color:#475569;font-size:12.5px;margin-right:6px">${escapeHtml(item.topic)}</span>` : '';
 
     let optsHtml = '';
-    let opts = item.opts || [];
-    opts.forEach((optText, optIdx) => {
+    if(isTypedReview){
+      if(isAttempted){
+        optsHtml = `
+          <div style="background:${isCorrect ? '#dcfce7' : '#fef2f2'};border:1.5px solid ${isCorrect ? '#16a34a' : '#f87171'};color:${isCorrect ? '#15803d' : '#b91c1c'};font-weight:700;padding:9px 14px;border-radius:8px;font-size:13px;display:flex;justify-content:space-between;align-items:center;gap:10px">
+            <span><b>Your Typed Answer:</b> ${escapeHtml(typedUserStr)}</span>
+            <span style="background:${isCorrect ? '#16a34a' : '#dc2626'};color:#ffffff;font-size:12px;font-weight:700;padding:2px 8px;border-radius:3px">${isCorrect ? '✓ Correct' : '✗ Incorrect'}</span>
+          </div>
+        `;
+      } else {
+        optsHtml = `
+          <div style="background:#f8fafc;border:1.5px solid #e2e8f0;color:#64748b;padding:9px 14px;border-radius:8px;font-size:13px">
+            <b>Your Typed Answer:</b> <i>Not Attempted</i>
+          </div>
+        `;
+      }
+    } else {
+      opts.forEach((optText, optIdx) => {
       let isThisCorrect = (optIdx === cIdx);
       let isThisUser = (isAttempted && optIdx === uIdx);
 
@@ -7273,7 +7587,8 @@ function renderSolutionsContent(){
           ${tag}
         </div>
       `;
-    });
+      });
+    }
 
     // Explanation / Verified Solution box
     // Requirement 3: "Show an explanation if one is available. If no explanation is stored, show the correct answer without inventing an explanation."
@@ -7282,6 +7597,13 @@ function renderSolutionsContent(){
       explanationHtml = `
         <div style="background:#eff6ff;color:#1e40af;border-left:4px solid #3b82f6;padding:10px 14px;border-radius:6px;font-size:12px;line-height:1.5;margin-top:12px">
           <b>💡 Explanation:</b> ${escapeHtml(item.explanation)}
+        </div>
+      `;
+    } else if(isTypedReview) {
+      let expectedTxt = String(item.correctText || (opts.length ? (opts[cIdx] || '') : '') || '').trim();
+      explanationHtml = `
+        <div style="background:#f8fafc;color:#334155;border-left:4px solid #10b981;padding:10px 14px;border-radius:6px;font-size:12px;line-height:1.5;margin-top:12px">
+          ${expectedTxt ? `<b>💡 Verified Answer:</b> ${escapeHtml(expectedTxt)}` : '<b>📝 Review Status:</b> Manual / subjective evaluation'}
         </div>
       `;
     } else {
@@ -7317,7 +7639,7 @@ function renderSolutionsContent(){
 
         ${item.image ? `
           <div class="mtz-q-image-wrap" style="margin:10px 0 16px;text-align:center;background:#f8fafc;padding:12px;border-radius:8px;border:1px solid #e2e8f0">
-            <img src="${escapeHtml((item.image.startsWith('http') || item.image.startsWith('/') || item.image.startsWith('data:')) ? item.image : (item.image.startsWith('uploads/') ? '' : 'uploads/') + item.image)}" alt="Question Diagram / Image" class="mtz-q-img" style="max-height:260px;cursor:pointer" onclick="openInExamImageZoom(this.src)" title="Click to enlarge diagram">
+            <img src="${escapeHtml((item.image.startsWith('http') || item.image.startsWith('/') || item.image.startsWith('data:') || item.image.startsWith('media.php') || item.image.startsWith('uploads/')) ? item.image : 'uploads/' + item.image)}" alt="Question Diagram / Image" class="mtz-q-img" style="max-height:260px;cursor:pointer" onclick="openInExamImageZoom(this.src)" title="Click to enlarge diagram">
             <div style="font-size:12px;color:#64748b;margin-top:4px">🔍 Click diagram to enlarge (Lightbox)</div>
           </div>
         ` : ''}
@@ -7359,20 +7681,78 @@ function shareResult(){
   }
 }
 
-// CHECK & RESUME ACTIVE ATTEMPT ON PAGE LOAD (REFRESH RECOVERY)
-async function checkActiveAttemptOnLoad(){
-  let raw = sessionStorage.getItem('sw_active_attempt');
-  if(!raw) return;
-  try {
-    let sessionData = JSON.parse(raw);
-    if(!sessionData || !sessionData.token) return;
+function reconcileOfflineQueueIntoMemory(token){
+  if(!token) return;
+  const pending = readOfflineQueue(token);
+  if(!Array.isArray(pending) || pending.length === 0) return;
+  pending.forEach(item => {
+    const qIdx = item.qIndex;
+    if(item.selectedOption !== null && item.selectedOption !== undefined){
+      const qObj = ServerWorldQuestions[qIdx];
+      const isBlank = qObj && (qObj.type === 'blank' || qObj.topic === 'Fill in the Blanks' || (qObj.q && qObj.q.includes('__________')));
+      if(isBlank){
+        ServerWorldAnswers[qIdx] = String(item.selectedOption);
+      } else {
+        const parsed = parseInt(item.selectedOption);
+        ServerWorldAnswers[qIdx] = Number.isNaN(parsed) ? String(item.selectedOption) : parsed;
+      }
+    } else {
+      delete ServerWorldAnswers[qIdx];
+    }
+    if(item.isMarked) ServerWorldMarked[qIdx] = true;
+    else delete ServerWorldMarked[qIdx];
+    ServerWorldVisited[qIdx] = true;
+  });
+}
 
-    let resp = await fetch('exam_api.php?action=get_attempt&token=' + encodeURIComponent(sessionData.token));
-    let data = await resp.json();
-    if(data.success && data.status === 'IN_PROGRESS' && data.remainingSeconds > 0){
+// CHECK & RESUME ACTIVE ATTEMPT ON PAGE LOAD (REFRESH, CRASH & RESTART RECOVERY)
+async function checkActiveAttemptOnLoad(){
+  try {
+    let sessionData = null;
+    let raw = sessionStorage.getItem('sw_active_attempt');
+    if(raw){
+      try { sessionData = JSON.parse(raw); } catch(e) { sessionData = null; }
+    }
+
+    let data = null;
+    if(sessionData && sessionData.token){
+      let resp = await fetch('exam_api.php?action=get_attempt&token=' + encodeURIComponent(sessionData.token));
+      data = await resp.json();
+      if(data && data.pauseState === 'LOCKED_RECOVERY'){
+        alert('🔒 ' + formatApiError(data.error, 'Your examination attempt is locked for administrator recovery approval.'));
+        return;
+      }
+      if(!data || !data.success || data.status !== 'IN_PROGRESS' || data.remainingSeconds <= 0){
+        sessionStorage.removeItem('sw_active_attempt');
+        sessionData = null;
+      }
+    }
+
+    // Crash / browser-close / restart recovery: sessionStorage was cleared, check server by authenticated session
+    if(!sessionData){
+      let resResp = await fetch('exam_api.php?action=get_resumable_attempt');
+      let resData = await resResp.json();
+      if(!resData || !resData.success || !resData.hasAttempt){
+        return;
+      }
+      if(resData.lockedRecovery || resData.pauseState === 'LOCKED_RECOVERY'){
+        alert('🔒 ' + formatApiError(resData.error, `Your examination attempt for "${resData.examTitle || 'Assessment'}" is locked for administrator recovery approval.`));
+        return;
+      }
+      sessionData = {
+        token: resData.token,
+        examId: resData.examId,
+        code: resData.accessCode || '',
+        name: resData.studentName || (activeProfile && activeProfile.name) || 'Candidate',
+        roll: resData.studentRoll || (activeProfile && activeProfile.roll) || ''
+      };
+      data = resData;
+    }
+
+    if(sessionData && sessionData.token && data && data.remainingSeconds > 0){
       let exIdx = exams.findIndex(e => parseInt(e.id) === parseInt(sessionData.examId));
       if(exIdx === -1) exIdx = 0;
-      ServerWorldCurrentExam = exams[exIdx];
+      ServerWorldCurrentExam = exams[exIdx] || { id: sessionData.examId, title: data.examTitle || 'Assessment' };
       ServerWorldAttemptToken = sessionData.token;
 
       let examResp = await fetch('exam_api.php?action=start_attempt', {
@@ -7386,7 +7766,22 @@ async function checkActiveAttemptOnLoad(){
         })
       });
       let examData = await examResp.json();
-      if(examData.success){
+      if(examData && examData.lockedRecovery){
+        alert('🔒 ' + formatApiError(examData.error, 'Your examination attempt is locked for administrator recovery approval.'));
+        return;
+      }
+      if(examData && examData.success){
+        ServerWorldAttemptToken = examData.token || sessionData.token;
+        sessionStorage.setItem('sw_active_attempt', JSON.stringify({
+          token: ServerWorldAttemptToken,
+          examId: sessionData.examId,
+          code: sessionData.code,
+          name: sessionData.name,
+          roll: sessionData.roll,
+          tabSwitchCount: examData.tabSwitchCount || 0,
+          fullscreenExitCount: examData.fullscreenExitCount || 0,
+          focusEvents: examData.focusEvents || []
+        }));
         ServerWorldQuestions = examData.exam.questions || [];
         ServerWorldTimeLeft = examData.remainingSeconds;
         ServerWorldAnswers = {};
@@ -7395,11 +7790,21 @@ async function checkActiveAttemptOnLoad(){
         if(examData.responses && typeof examData.responses === 'object'){
           Object.keys(examData.responses).forEach(qIdx => {
             let r = examData.responses[qIdx];
-            if(r.selected !== null && r.selected !== undefined) ServerWorldAnswers[qIdx] = parseInt(r.selected);
+            if(r.selected !== null && r.selected !== undefined){
+              let qObj = ServerWorldQuestions[qIdx];
+              let isBlank = qObj && (qObj.type === 'blank' || qObj.topic === 'Fill in the Blanks' || (qObj.q && qObj.q.includes('__________')));
+              if(isBlank){
+                ServerWorldAnswers[qIdx] = String(r.selected);
+              } else {
+                let parsed = parseInt(r.selected);
+                ServerWorldAnswers[qIdx] = Number.isNaN(parsed) ? String(r.selected) : parsed;
+              }
+            }
             if(r.marked) ServerWorldMarked[qIdx] = true;
             ServerWorldVisited[qIdx] = true;
           });
         }
+        reconcileOfflineQueueIntoMemory(ServerWorldAttemptToken);
 
         // Restore focus metrics
         ServerWorldTabSwitchCount = examData.tabSwitchCount !== undefined ? parseInt(examData.tabSwitchCount) : (data.tabSwitchCount !== undefined ? parseInt(data.tabSwitchCount) : (sessionData.tabSwitchCount || 0));
@@ -7416,10 +7821,11 @@ async function checkActiveAttemptOnLoad(){
         $('ServerWorldExamPage').style.display = 'flex';
         loadServerWorldQuestions();
         startServerWorldTimer();
+        startServerWorldHeartbeat();
         initFocusMonitoring();
+      } else if(examData && !examData.success){
+        alert('⚠️ ' + formatApiError(examData.error, 'Unable to recover your previous attempt.'));
       }
-    } else {
-      sessionStorage.removeItem('sw_active_attempt');
     }
   } catch(e) {
     console.warn('Check active attempt error:', e);

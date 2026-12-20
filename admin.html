@@ -228,6 +228,26 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
                 <a href="sample_questions.csv" download="sample_questions.csv" style="color:#0284c7;font-weight:700;text-decoration:none">📄 Sample CSV</a>
               </div>
             </div>
+            <div style="margin:4px 0 6px;padding:6px 8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <label for="ceExtractEngine" style="font-size:11.5px;font-weight:700;color:#334155;margin:0">PDF Extraction Engine:</label>
+                <select id="ceExtractEngine" onchange="toggleMineruOptions('ce')" style="font-size:11.5px;padding:3px 6px;border:1px solid #cbd5e1;border-radius:4px;background:#fff;width:auto;margin:0">
+                  <option value="standard" selected>Standard: PDF.js + PaddleOCR (Default)</option>
+                  <option value="mineru">MinerU (Local ONNX — Math / Diagrams, Requires Review)</option>
+                  <option value="docling_gemini">Docling + Gemini AI Assist (Requires Review)</option>
+                </select>
+              </div>
+              <div id="ceMineruOptions" style="display:none;margin-top:6px;padding-top:6px;border-top:1px dashed #cbd5e1;font-size:11.5px;color:#475569;gap:10px;flex-wrap:wrap;align-items:center">
+                <label style="display:inline-flex;align-items:center;gap:4px;margin:0">
+                  <span>Pages:</span>
+                  <input type="text" id="ceMineruPages" value="all" placeholder="all or 1-5" style="width:90px;padding:2px 6px;font-size:11.5px;margin:0">
+                </label>
+                <label style="display:inline-flex;align-items:center;gap:4px;margin:0;cursor:pointer">
+                  <input type="checkbox" id="ceMineruGeminiToggle" style="width:auto;margin:0">
+                  <span>Enable Gemini structuring (off by default)</span>
+                </label>
+              </div>
+            </div>
             <input type="file" id="ceFileInput" accept=".pdf,.csv,.txt,.xlsx,.xls" onchange="handleCeFilePick(this)" style="font-size:12px;padding:6px;border:1px dashed #cbd5e1;border-radius:6px;width:100%;background:#f8fafc">
             <div id="ceFileStatus" style="display:none;margin-top:4px;font-size:12px;font-weight:700"></div>
             <div id="ceExtractedImagesBar" style="display:none;margin-top:6px;gap:8px;flex-wrap:wrap;padding:8px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:6px"></div>
@@ -252,6 +272,26 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
             <div style="display:flex;gap:8px;font-size:11.5px">
               <a href="sample_questions.xlsx" download="sample_questions.xlsx" style="color:#15803d;font-weight:700;text-decoration:none">📊 Sample Excel (.xlsx)</a>
               <a href="sample_questions.csv" download="sample_questions.csv" style="color:#0284c7;font-weight:700;text-decoration:none">📄 Sample CSV</a>
+            </div>
+          </div>
+          <div style="margin:4px 0 6px;padding:6px 8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <label for="importExtractEngine" style="font-size:11.5px;font-weight:700;color:#334155;margin:0">PDF Extraction Engine:</label>
+              <select id="importExtractEngine" onchange="toggleMineruOptions('import')" style="font-size:11.5px;padding:3px 6px;border:1px solid #cbd5e1;border-radius:4px;background:#fff;width:auto;margin:0">
+                <option value="standard" selected>Standard: PDF.js + PaddleOCR (Default)</option>
+                <option value="mineru">MinerU (Local ONNX — Math / Diagrams, Requires Review)</option>
+                <option value="docling_gemini">Docling + Gemini AI Assist (Requires Review)</option>
+              </select>
+            </div>
+            <div id="importMineruOptions" style="display:none;margin-top:6px;padding-top:6px;border-top:1px dashed #cbd5e1;font-size:11.5px;color:#475569;gap:10px;flex-wrap:wrap;align-items:center">
+              <label style="display:inline-flex;align-items:center;gap:4px;margin:0">
+                <span>Pages:</span>
+                <input type="text" id="importMineruPages" value="all" placeholder="all or 1-5" style="width:90px;padding:2px 6px;font-size:11.5px;margin:0">
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:4px;margin:0;cursor:pointer">
+                <input type="checkbox" id="importMineruGeminiToggle" style="width:auto;margin:0">
+                <span>Enable Gemini structuring (off by default)</span>
+              </label>
             </div>
           </div>
           <input type="file" id="importQuestionsFileInput" accept=".pdf,.csv,.txt,.xlsx,.xls" onchange="handleQuestionFilePick(this)" style="font-size:12px;padding:6px;border:1px dashed #cbd5e1;border-radius:6px;width:100%;background:#f8fafc">
@@ -353,6 +393,39 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
           <!-- Rendered via JS -->
         </tbody>
       </table>
+    </div>
+
+    <!-- ==================== ATTEMPT RECOVERY CONTROLS & AUDIT ==================== -->
+    <div class="card" id="recoveryControlsCard" style="border-left:4px solid #f59e0b">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+        <div>
+          <h3 style="margin:0;color:#92400e">🔒 Locked Attempt Recovery Controls (<span id="lockedRecoveryCount">0</span>)</h3>
+          <p style="margin:4px 0 0 0;font-size:12px;color:#64748b">Review candidates locked after exhausting disconnect pauses, inspect pause events, and approve or reject recovery.</p>
+        </div>
+        <button type="button" onclick="loadRecoveryAttempts()" class="btn" style="background:#f59e0b;color:#fff;font-size:12px;font-weight:700;padding:7px 14px">🔄 Refresh Recovery Queue</button>
+      </div>
+      <div style="overflow-x:auto">
+        <table id="recoveryAttemptsTable">
+          <thead>
+            <tr>
+              <th>Candidate</th>
+              <th>Exam &amp; Remaining</th>
+              <th>Pause Usage</th>
+              <th>Lock Reason &amp; Pause Events</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="recoveryAttemptsTableBody">
+            <tr><td colspan="5" style="text-align:center;color:#64748b;padding:14px">Loading locked recovery attempts...</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div style="margin-top:14px;padding-top:12px;border-top:1px solid #e2e8f0">
+        <h4 style="margin:0 0 8px 0;font-size:13px;color:#334155">📜 Recent Recovery Decisions Audit Log</h4>
+        <div id="recoveryAuditLogBody" style="max-height:180px;overflow-y:auto;font-size:12px;color:#475569;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px">
+          No recovery decisions recorded yet.
+        </div>
+      </div>
     </div>
 
     <!-- ==================== RESULTS & STUDENT ATTEMPTS ANALYTICS ==================== -->
@@ -668,27 +741,44 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
         <div style="display:flex;gap:10px;margin-bottom:8px">
           <div style="flex:1">
             <label style="font-size:12px;font-weight:600">Question Type</label>
-            <select id="qmAddQType">
+            <select id="qmAddQType" onchange="toggleQmAddTypeFields()">
               <option value="mcq">Multiple Choice Question (MCQ)</option>
-              <option value="blank">Fill in the Blanks (Keyboard Typing Input)</option>
+              <option value="blank">Image + Typed Answer (TCS / Fill in Blank)</option>
             </select>
           </div>
         </div>
 
-        <label style="font-size:12px;font-weight:600">Question Text</label>
-        <textarea id="qmAddQText" rows="2" placeholder="Enter question prompt..." required></textarea>
+        <label style="font-size:12px;font-weight:600">Question Text <span id="qmAddQTextOptNote" style="font-size:11px;color:#64748b;font-weight:400">(optional if image is attached)</span></label>
+        <textarea id="qmAddQText" rows="2" placeholder="Enter question prompt (optional when full question image is attached)..." required></textarea>
+
+        <div style="margin:6px 0">
+          <label style="font-size:12px;font-weight:600">Question Image (Optional for MCQ; full question image for TCS Typed Answer)</label>
+          <div style="display:flex;gap:6px;align-items:center">
+            <input type="text" id="qmAddImage" placeholder="data:image/... or URL" style="flex:1;font-size:12px;margin:0" oninput="updateQmAddImagePreview(this.value)">
+            <input type="file" id="qmAddImageFileInput" accept="image/*" style="display:none" onchange="handleQmAddImageUpload(this)">
+            <button type="button" class="btn btn-blue" onclick="document.getElementById('qmAddImageFileInput').click()" style="padding:6px 12px;font-size:12px;white-space:nowrap">📷 Pick Image</button>
+          </div>
+          <div id="qmAddImagePreviewBox" style="display:none;margin-top:6px;text-align:center;padding:8px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px">
+            <img id="qmAddImagePreview" style="max-height:120px;border-radius:4px" alt="Preview">
+          </div>
+        </div>
 
         <label style="font-size:12px;font-weight:600;margin-top:4px;display:block">📖 Reference Passage / Comprehension Paragraph (Optional)</label>
         <textarea id="qmAddPassage" rows="2" placeholder="Optional: Enter reading passage or case study text that appears above this question in CBT..."></textarea>
 
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-          <div><label style="font-size:12px;font-weight:600">Option A / Accepted Answer</label><input id="qmAddOptA" required></div>
+        <div id="qmAddBlankAnsBox" style="display:none;margin:6px 0;padding:8px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:6px">
+          <label style="font-size:12px;font-weight:700;color:#0369a1">Expected Word / Text Answer(s) (comma-separated variants)</label>
+          <input id="qmAddCorrectText" placeholder="e.g., Newton or Newton, Sir Isaac Newton">
+        </div>
+
+        <div id="qmAddMcqOptsGrid" style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <div><label style="font-size:12px;font-weight:600">Option A</label><input id="qmAddOptA" required></div>
           <div><label style="font-size:12px;font-weight:600">Option B</label><input id="qmAddOptB"></div>
           <div><label style="font-size:12px;font-weight:600">Option C</label><input id="qmAddOptC"></div>
           <div><label style="font-size:12px;font-weight:600">Option D</label><input id="qmAddOptD"></div>
         </div>
         <div style="display:flex;gap:10px;margin-top:6px">
-          <div style="flex:1">
+          <div id="qmAddAnsBox" style="flex:1">
             <label style="font-size:12px;font-weight:600">Correct Answer / Index</label>
             <select id="qmAddAns">
               <option value="0">Option A</option>
@@ -723,8 +813,19 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
     <form onsubmit="handleSaveEditQuestion(event)">
       <input type="hidden" id="eqExamId">
       <input type="hidden" id="eqQIndex">
-      <label style="font-size:12px;font-weight:600">Question Text (Supports LaTeX <code>$...$</code> / <code>$$\ce{...}$$</code>)</label>
-      <textarea id="eqText" rows="3" oninput="updateEqLivePreview()" required></textarea>
+      <div style="margin-bottom:8px">
+        <label style="font-size:12px;font-weight:600">Question Type</label>
+        <select id="eqQType" onchange="toggleEqTypeFields()">
+          <option value="mcq">Multiple Choice Question (MCQ)</option>
+          <option value="blank">Image + Typed Answer (TCS / Fill in Blank)</option>
+        </select>
+      </div>
+      <label style="font-size:12px;font-weight:600">Question Text (Supports LaTeX <code>$...$</code> / <code>$$\ce{...}$$</code> — optional if image attached)</label>
+      <textarea id="eqText" rows="3" oninput="updateEqLivePreview()"></textarea>
+      <div id="eqBlankAnsBox" style="display:none;margin:6px 0;padding:8px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:6px">
+        <label style="font-size:12px;font-weight:700;color:#0369a1">Expected Word / Text Answer(s) (comma-separated variants)</label>
+        <input id="eqCorrectText" placeholder="e.g., Newton or Newton, Sir Isaac Newton">
+      </div>
       <label style="font-size:12px;font-weight:600;margin-top:4px;display:block">📖 Reference Passage / Comprehension Paragraph</label>
       <textarea id="eqPassage" rows="2" oninput="updateEqLivePreview()"></textarea>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
@@ -832,6 +933,26 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
         <div style="display:flex;gap:8px;font-size:11.5px">
           <a href="sample_questions.xlsx" download="sample_questions.xlsx" style="color:#15803d;font-weight:700;text-decoration:none">📊 Sample Excel (.xlsx)</a>
           <a href="sample_questions.csv" download="sample_questions.csv" style="color:#0284c7;font-weight:700;text-decoration:none">📄 Sample CSV</a>
+        </div>
+      </div>
+      <div style="margin:4px 0 6px;padding:6px 8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <label for="modalExtractEngine" style="font-size:11.5px;font-weight:700;color:#334155;margin:0">PDF Extraction Engine:</label>
+          <select id="modalExtractEngine" onchange="toggleMineruOptions('modal')" style="font-size:11.5px;padding:3px 6px;border:1px solid #cbd5e1;border-radius:4px;background:#fff;width:auto;margin:0">
+            <option value="standard" selected>Standard: PDF.js + PaddleOCR (Default)</option>
+            <option value="mineru">MinerU (Local ONNX — Math / Diagrams, Requires Review)</option>
+            <option value="docling_gemini">Docling + Gemini AI Assist (Requires Review)</option>
+          </select>
+        </div>
+        <div id="modalMineruOptions" style="display:none;margin-top:6px;padding-top:6px;border-top:1px dashed #cbd5e1;font-size:11.5px;color:#475569;gap:10px;flex-wrap:wrap;align-items:center">
+          <label style="display:inline-flex;align-items:center;gap:4px;margin:0">
+            <span>Pages:</span>
+            <input type="text" id="modalMineruPages" value="all" placeholder="all or 1-5" style="width:90px;padding:2px 6px;font-size:11.5px;margin:0">
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:4px;margin:0;cursor:pointer">
+            <input type="checkbox" id="modalMineruGeminiToggle" style="width:auto;margin:0">
+            <span>Enable Gemini structuring (off by default)</span>
+          </label>
         </div>
       </div>
       <input type="file" id="modalFileInput" accept=".pdf,.csv,.txt,.xlsx,.xls" onchange="handleModalFilePick(this)" style="font-size:12px;padding:6px;border:1px dashed #cbd5e1;border-radius:6px;width:100%;background:#f8fafc">
@@ -1029,6 +1150,51 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
         <button type="submit" class="btn btn-blue" style="font-size:12px;font-weight:700;padding:8px 18px">✓ Save Enrolled Courses</button>
       </div>
     </form>
+  </div>
+</div>
+
+<!-- 8b. ADMIN SCRIBE EXTRA-TIME ACCOMMODATION MODAL -->
+<div id="scribeExtraTimeModal" class="modal-overlay" style="display:none">
+  <div class="modal-content" style="max-width:600px;max-height:90vh;overflow-y:auto">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;border-bottom:1px solid #e2e8f0;padding-bottom:10px">
+      <div>
+        <h3 style="margin:0;color:#1e3a8a;font-size:16px">⏱️ Scribe / Extra-Time Accommodation</h3>
+        <p style="margin:4px 0 0 0;font-size:12px;color:#64748b" id="scribeCandSub">Candidate</p>
+      </div>
+      <button type="button" onclick="closeScribeExtraTimeModal()" style="background:none;border:none;font-size:22px;cursor:pointer;color:#64748b">&times;</button>
+    </div>
+    <form onsubmit="handleSaveScribeExtraTime(event)">
+      <input type="hidden" id="scribeCandRollInput">
+      <div style="margin-bottom:10px">
+        <label style="font-size:12px;font-weight:700;color:#1e293b">Examination *</label>
+        <select id="scribeExamSelect" onchange="onScribeExamChange()" required style="width:100%"></select>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
+        <div>
+          <label style="font-size:12px;font-weight:700;color:#1e293b">Extra Time (minutes, 0–180) *</label>
+          <input type="number" id="scribeExtraMinutes" min="0" max="180" value="0" required>
+        </div>
+        <div style="display:flex;align-items:flex-end;padding-bottom:8px">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;color:#334155;cursor:pointer;margin:0">
+            <input type="checkbox" id="scribeEnabledToggle" checked style="width:auto;margin:0">
+            <span>Scribe / Writer Enabled</span>
+          </label>
+        </div>
+      </div>
+      <div style="margin-bottom:12px">
+        <label style="font-size:12px;font-weight:700;color:#1e293b">Reason / Accommodation Note</label>
+        <input type="text" id="scribeReasonInput" placeholder="e.g., Certified scribe approved for candidate" maxlength="200">
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-bottom:14px">
+        <button type="button" class="btn" style="background:#fee2e2;color:#b91c1c;font-size:12px;font-weight:700" onclick="removeScribeExtraTime()">Remove Extra Time</button>
+        <button type="button" class="btn" style="background:#e2e8f0;color:#334155;font-size:12px;font-weight:700" onclick="closeScribeExtraTimeModal()">Close</button>
+        <button type="submit" class="btn btn-blue" style="font-size:12px;font-weight:700;padding:8px 16px">✓ Save Extra Time</button>
+      </div>
+    </form>
+    <div style="border-top:1px solid #e2e8f0;padding-top:10px">
+      <div style="font-size:12px;font-weight:800;color:#334155;margin-bottom:6px">📜 Accommodation Audit History</div>
+      <div id="scribeAuditHistoryBody" style="max-height:180px;overflow-y:auto;font-size:11.5px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:8px;color:#475569">Loading...</div>
+    </div>
   </div>
 </div>
 
@@ -1237,8 +1403,10 @@ async function initSupabaseData(){
       if(r && r.length) results = r;
       renderAll();
       fetchAndRenderEnquiries();
+      if(xamppLoaded && typeof loadRecoveryAttempts === 'function') loadRecoveryAttempts();
     } else if(xamppLoaded){
       renderAll();
+      if(typeof loadRecoveryAttempts === 'function') loadRecoveryAttempts();
     }
   } catch(err){
     console.warn('Supabase initial sync warning:', err);
@@ -1256,6 +1424,7 @@ function checkAuth(){
     if(adminSec) adminSec.style.display = 'block';
     if(navAuth) navAuth.style.display = 'block';
     renderAll();
+    if(typeof loadRecoveryAttempts === 'function') loadRecoveryAttempts();
   } else {
     if(loginSec) loginSec.style.display = 'block';
     if(adminSec) adminSec.style.display = 'none';
@@ -5478,15 +5647,19 @@ function renderExtractedImagesPreview(images, barEl, questions, context = 'ce') 
   `;
 
   images.forEach((img, i) => {
-    const linkedQ = questions && questions.find(q => q.image === img);
+    const imgUrl = (img && typeof img === 'object') ? (img.dataUrl || img.url || '') : (img || '');
+    const imgLabel = (img && typeof img === 'object' && img.label) ? String(img.label) : '';
+    const imgPage = (img && typeof img === 'object' && img.page) ? `p.${img.page}` : '';
+    const linkedQ = questions && questions.find(q => q.image === imgUrl || (Array.isArray(q.optionImages) && q.optionImages.includes(imgUrl)));
     html += `
       <div style="background:#ffffff;border:1px solid #cbd5e1;border-radius:6px;padding:6px;text-align:center;min-width:140px;box-shadow:0 1px 3px rgba(0,0,0,0.06)">
-        <img src="${img}" style="max-height:75px;max-width:100%;border-radius:4px;cursor:pointer;object-fit:contain" onclick="window.open(this.src, '_blank')" title="Click to view full image in a new tab">
+        <img src="${imgUrl}" style="max-height:75px;max-width:100%;border-radius:4px;cursor:pointer;object-fit:contain" onclick="window.open(this.src, '_blank')" title="${escapeHtml(imgLabel || 'Click to view full image in a new tab')}">
+        ${(imgLabel || imgPage) ? `<div style="font-size:10px;color:#475569;margin-top:3px;font-weight:700">${escapeHtml([imgLabel, imgPage].filter(Boolean).join(' • '))}</div>` : ''}
         <div style="margin-top:6px">
           <select onchange="reassignExtractedImage('${context}', ${i}, this.value)" style="font-size:11px;padding:3px 5px;border-radius:4px;border:1px solid #94a3b8;background:#f8fafc;width:100%;font-weight:700;color:#0f172a">
             <option value="-1" ${!linkedQ ? 'selected' : ''}>— Unassigned —</option>
             ${(questions || []).map((q, qIdx) => `
-              <option value="${qIdx}" ${q.image === img ? 'selected' : ''}>
+              <option value="${qIdx}" ${(q.image === imgUrl || (Array.isArray(q.optionImages) && q.optionImages.includes(imgUrl))) ? 'selected' : ''}>
                 Q${q.num || (qIdx + 1)}: ${(q.q || '').slice(0, 22)}...
               </option>
             `).join('')}
@@ -5519,14 +5692,15 @@ function reassignExtractedImage(context, imgIdx, targetQIdx) {
   }
 
   if (!questionsList || !imagesList || !imagesList[imgIdx]) return;
-  const targetImg = imagesList[imgIdx];
+  const rawImg = imagesList[imgIdx];
+  const targetImg = (rawImg && typeof rawImg === 'object') ? (rawImg.dataUrl || rawImg.url || '') : rawImg;
   const qIdx = parseInt(targetQIdx);
 
   questionsList.forEach(q => {
     if (q.image === targetImg) delete q.image;
   });
 
-  if (qIdx >= 0 && questionsList[qIdx]) {
+  if (qIdx >= 0 && questionsList[qIdx] && targetImg) {
     questionsList[qIdx].image = targetImg;
   }
 
@@ -5534,11 +5708,245 @@ function reassignExtractedImage(context, imgIdx, targetQIdx) {
 }
 
 // 4. File Pickers for Card 1, Card 2, and Modal
+function mapAiQuestionToServerWorld(aiQ, idx) {
+  const rawOpts = Array.isArray(aiQ && aiQ.opts) ? aiQ.opts.map(o => String(o || '').trim()).filter(Boolean) : [];
+  let qText = String((aiQ && aiQ.q) || '').trim();
+  const subQs = Array.isArray(aiQ && aiQ.sub_questions) ? aiQ.sub_questions : [];
+  if (subQs.length > 0) {
+    const subLines = subQs.map(sq => {
+      const lbl = sq.label ? `(${sq.label}) ` : '';
+      const subOpts = Array.isArray(sq.opts) && sq.opts.length ? ` [${sq.opts.join(' | ')}]` : '';
+      return `${lbl}${String(sq.q || '').trim()}${subOpts}`;
+    });
+    qText = qText ? `${qText}\n${subLines.join('\n')}` : subLines.join('\n');
+  }
+
+  const parsedAns = (aiQ && aiQ.ans !== null && aiQ.ans !== undefined && Number.isInteger(Number(aiQ.ans)) && Number(aiQ.ans) >= 0 && Number(aiQ.ans) < rawOpts.length)
+    ? Number(aiQ.ans)
+    : null;
+
+  const hasDiag = !!(aiQ && aiQ.has_diagram);
+  const qNum = (aiQ && aiQ.num !== undefined && aiQ.num !== null && String(aiQ.num).trim() !== '') ? aiQ.num : (idx + 1);
+  const existingSignals = (aiQ && aiQ.uncertainty && Array.isArray(aiQ.uncertainty.signals)) ? aiQ.uncertainty.signals.slice() : [];
+  const signals = existingSignals.length ? existingSignals : [{ severity: 'WARNING', code: 'AI_GENERATED_NEEDS_REVIEW', message: 'Structured by optional local parser; requires admin verification.' }];
+  if (parsedAns === null && rawOpts.length > 0 && !signals.some(s => s.code === 'MISSING_ANSWER_KEY')) {
+    signals.push({ severity: 'WARNING', code: 'MISSING_ANSWER_KEY', message: 'No explicit answer key found in source.' });
+  }
+  if (hasDiag && !signals.some(s => s.code === 'DIAGRAM_REQUIRES_MANUAL_ATTACH')) {
+    signals.push({ severity: 'WARNING', code: 'DIAGRAM_REQUIRES_MANUAL_ATTACH', message: (aiQ.diagram_note || 'Diagram/image referenced in source; verify or attach image manually.') });
+  }
+
+  const qObj = {
+    num: qNum,
+    q: qText,
+    opts: rawOpts,
+    ans: parsedAns,
+    marks: (aiQ && aiQ.marks !== null && aiQ.marks !== undefined && Number.isFinite(Number(aiQ.marks))) ? Number(aiQ.marks) : 1,
+    explanation: String((aiQ && aiQ.explanation) || '').trim(),
+    topic: String((aiQ && aiQ.topic) || 'General').trim() || 'General',
+    section: String((aiQ && aiQ.section) || '').trim(),
+    questionType: String((aiQ && aiQ.questionType) || (rawOpts.length > 0 ? 'MCQ' : 'DESCRIPTIVE')).trim(),
+    passage: String((aiQ && aiQ.passage) || '').trim(),
+    sourcePages: Array.isArray(aiQ && aiQ.sourcePages) ? aiQ.sourcePages : [],
+    mathStatus: (aiQ && aiQ.mathStatus) || (/\$\$[\s\S]+?\$\$|\$[^$]+?\$|\\ce\{/.test(qText) || rawOpts.some(o => /\$\$[\s\S]+?\$\$|\$[^$]+?\$|\\ce\{/.test(o)) ? 'LATEX_KATEX' : 'PLAIN_TEXT'),
+    review_status: 'needs_review',
+    aiAssisted: true,
+    sub_questions: subQs,
+    uncertainty: {
+      questionNumber: qNum,
+      level: (aiQ && aiQ.uncertainty && aiQ.uncertainty.level) || 'WARNING',
+      needsVisualFallback: (aiQ && aiQ.uncertainty && typeof aiQ.uncertainty.needsVisualFallback === 'boolean') ? aiQ.uncertainty.needsVisualFallback : hasDiag,
+      signals
+    }
+  };
+  if (aiQ && typeof aiQ.image === 'string' && aiQ.image.trim()) {
+    qObj.image = aiQ.image.trim();
+  }
+  if (aiQ && Array.isArray(aiQ.optionImages) && aiQ.optionImages.some(Boolean)) {
+    qObj.optionImages = aiQ.optionImages.map(o => (typeof o === 'string' ? o.trim() : ''));
+  }
+  if (aiQ && typeof aiQ.tableBlock === 'string' && aiQ.tableBlock.trim()) {
+    qObj.tableBlock = aiQ.tableBlock;
+  }
+
+  if (Array.isArray(aiQ && aiQ.content_blocks) && aiQ.content_blocks.length) {
+    qObj.content_blocks = aiQ.content_blocks;
+  } else if (typeof buildStructuredQuestion === 'function') {
+    buildStructuredQuestion(qObj);
+  }
+  if (Array.isArray(aiQ && aiQ.options_structured) && aiQ.options_structured.length) {
+    qObj.options_structured = aiQ.options_structured;
+  } else if (rawOpts.length !== 4) {
+    // Preserve variable option counts (0, 2, 5, 6, etc.) since buildStructuredQuestion defaults to 4 slots
+    qObj.options_structured = rawOpts.map(txt => ([{
+      type: /\$\$[\s\S]+?\$\$|\$[^$]+?\$|\\ce\{/.test(txt) ? (/\\ce\{/.test(txt) ? 'CHEMISTRY' : 'MATH') : 'TEXT',
+      value: txt
+    }]));
+  }
+  return qObj;
+}
+
+function toggleMineruOptions(prefix) {
+  const sel = document.getElementById(prefix + 'ExtractEngine');
+  const box = document.getElementById(prefix + 'MineruOptions');
+  if (!sel || !box) return;
+  box.style.display = sel.value === 'mineru' ? 'flex' : 'none';
+}
+
+function getExtractionEngineOptions(prefix) {
+  const sel = document.getElementById(prefix + 'ExtractEngine');
+  const legacyToggle = document.getElementById(prefix + 'AiAssistToggle');
+  let engine = sel ? sel.value : (legacyToggle && legacyToggle.checked ? 'docling_gemini' : 'standard');
+  const pagesEl = document.getElementById(prefix + 'MineruPages');
+  const geminiEl = document.getElementById(prefix + 'MineruGeminiToggle');
+  return {
+    engine,
+    useAiAssist: engine !== 'standard',
+    parser: engine === 'mineru' ? 'mineru' : 'docling',
+    pages: (pagesEl && pagesEl.value.trim()) ? pagesEl.value.trim() : 'all',
+    useGemini: engine === 'mineru' ? !!(geminiEl && geminiEl.checked) : (engine === 'docling_gemini')
+  };
+}
+
+async function requestAiStructurePdf(arrayBuffer, options = {}) {
+  const bytes = new Uint8Array(arrayBuffer);
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  const pdfBase64 = 'data:application/pdf;base64,' + btoa(bin);
+  const payload = {
+    action: 'ai_structure_pdf',
+    pdf_base64: pdfBase64,
+    parser: options.parser || 'docling',
+    pages: options.pages || 'all',
+    use_gemini: options.useGemini !== undefined ? !!options.useGemini : (options.parser !== 'mineru')
+  };
+  if (options.model) payload.model = options.model;
+  if (typeof window !== 'undefined' && window.swAdminPass) {
+    payload.adminPass = window.swAdminPass;
+  } else if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('sw_xampp_admin_pass')) {
+    payload.adminPass = sessionStorage.getItem('sw_xampp_admin_pass');
+  }
+
+  const fetcher = options.aiFetcher || (typeof fetch === 'function' ? fetch.bind(window) : null);
+  if (!fetcher) {
+    return { ok: false, unavailable: true, error: 'Fetch API unavailable.' };
+  }
+  try {
+    const csrf = typeof swGetCsrfToken === 'function' ? await swGetCsrfToken() : '';
+    const headers = { 'Content-Type': 'application/json' };
+    if (csrf) headers['X-CSRF-Token'] = csrf;
+    const resp = await fetcher(options.aiEndpoint || 'admin.php?api=1', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(payload)
+    });
+    const ct = (resp.headers && resp.headers.get && (resp.headers.get('content-type') || '').toLowerCase()) || '';
+    if (!ct.includes('application/json')) {
+      return {
+        ok: false,
+        unavailable: true,
+        error: 'Local AI backend is unavailable on this host (Vercel/static hosting does not run local Python/Docling). Uncheck AI Assist to use standard PDF.js extraction.'
+      };
+    }
+    const data = await resp.json();
+    if (!resp.ok || !data || !data.success) {
+      return {
+        ok: false,
+        unavailable: resp.status === 503 || !!(data && data.worker_available === false),
+        errorCode: (data && data.error_code) || 'AI_ERROR',
+        error: (data && data.error) || `AI structuring failed (HTTP ${resp.status}).`
+      };
+    }
+    const mapped = (Array.isArray(data.questions) ? data.questions : []).map((q, i) => mapAiQuestionToServerWorld(q, i));
+    const extractedImages = [];
+    mapped.forEach(q => {
+      if (q.image && q.image.startsWith('data:')) {
+        extractedImages.push({ dataUrl: q.image, label: `Q${q.num} diagram`, page: (q.sourcePages && q.sourcePages[0]) || 1 });
+      }
+      if (Array.isArray(q.optionImages)) {
+        q.optionImages.forEach((oi, oiIdx) => {
+          if (oi && oi.startsWith('data:')) {
+            extractedImages.push({ dataUrl: oi, label: `Q${q.num} opt ${oiIdx + 1}`, page: (q.sourcePages && q.sourcePages[0]) || 1 });
+          }
+        });
+      }
+    });
+    return {
+      ok: true,
+      questions: mapped,
+      images: extractedImages,
+      parser: data.parser || payload.parser,
+      model: data.model || null,
+      docling: data.docling || null,
+      parserMeta: data.parser_meta || null
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      unavailable: true,
+      error: (err && err.message) ? err.message : 'Network error calling local AI backend.'
+    };
+  }
+}
+
+async function processPdfWithSelectedEngine(buffer, fileName, options = {}) {
+  const engine = options.engine || (options.useAiAssist ? 'docling_gemini' : 'standard');
+  if (engine === 'mineru' || engine === 'docling_gemini') {
+    const parser = engine === 'mineru' ? 'mineru' : 'docling';
+    const useGemini = engine === 'mineru' ? !!options.useGemini : true;
+    const label = engine === 'mineru'
+      ? `MinerU (pages: ${options.pages || 'all'}${useGemini ? ' + Gemini' : ''})`
+      : 'AI Assist (Docling + Gemini)';
+    if (typeof options.onProgress === 'function') {
+      options.onProgress(`⏳ ${label} structuring '${fileName}'...`);
+    }
+    const aiRes = await requestAiStructurePdf(buffer, { ...options, parser, useGemini });
+    if (!aiRes.ok) {
+      throw new Error(`${aiRes.error} Switch Extraction Engine back to Standard (PDF.js + PaddleOCR) if needed.`);
+    }
+    return {
+      questions: aiRes.questions,
+      images: aiRes.images || [],
+      diagnosticReport: typeof generateExtractionDiagnosticReport === 'function' ? generateExtractionDiagnosticReport(aiRes.questions, []) : [],
+      ocrSummary: null,
+      aiSummary: {
+        parser: aiRes.parser || parser,
+        model: aiRes.model,
+        docling: aiRes.docling,
+        parserMeta: aiRes.parserMeta
+      }
+    };
+  }
+  return await parsePdfDocument(buffer, { onProgress: options.onProgress });
+}
+
+function formatAiEngineStatusNote(aiSummary) {
+  if (!aiSummary) return '';
+  if (aiSummary.parser === 'mineru') {
+    const pm = aiSummary.parserMeta || {};
+    const parts = [`MinerU: pages ${pm.pages_parsed || 'all'}`];
+    if (pm.page_count) parts[0] += ` of ${pm.page_count}`;
+    if (pm.timed_out_full) parts.push('PARTIAL — full PDF timed out, specify next page range e.g. 4-8');
+    if (Array.isArray(pm.unresolved_images) && pm.unresolved_images.length) {
+      parts.push(`${pm.unresolved_images.length} unresolved image(s)`);
+    }
+    if (aiSummary.model) parts.push(`Gemini: ${aiSummary.model}`);
+    parts.push('marked Needs Review');
+    return ` (${parts.join('; ')})`;
+  }
+  return ` (AI Assist: ${aiSummary.model || 'gemini-2.5-flash'} — marked Needs Review)`;
+}
+
 async function handleCeFilePick(input) {
   const file = input.files && input.files[0];
   if (!file) return;
   const statusEl = document.getElementById('ceFileStatus');
   const barEl = document.getElementById('ceExtractedImagesBar');
+  const engineOpts = getExtractionEngineOptions('ce');
   statusEl.style.display = 'block';
   statusEl.style.color = '#2563eb';
   statusEl.innerText = `⏳ Processing '${file.name}'...`;
@@ -5547,20 +5955,23 @@ async function handleCeFilePick(input) {
     const ext = file.name.split('.').pop().toLowerCase();
     if (ext === 'pdf') {
       const buffer = await file.arrayBuffer();
-      const res = await parsePdfDocument(buffer, {
+      const res = await processPdfWithSelectedEngine(buffer, file.name, {
+        ...engineOpts,
         onProgress: (msg) => { if (statusEl) { statusEl.style.color = '#2563eb'; statusEl.innerText = msg; } }
       });
       window.tempCeQuestions = res.questions;
       window.tempCeImages = res.images;
       window.lastDiagnosticReport = res.diagnosticReport || [];
       document.getElementById('ceQuestionsText').value = formatQuestionsAsPipeText(res.questions);
-      const ocrNote = res.ocrSummary && res.ocrSummary.triggeredPages.length
-        ? (res.ocrSummary.failedPages.length
-          ? ` (OCR partial: ${res.ocrSummary.succeededPages.length}/${res.ocrSummary.triggeredPages.length} scanned page(s); ${res.ocrSummary.failedPages.length} kept PDF.js)`
-          : ` (OCR: ${res.ocrSummary.succeededPages.length} scanned page(s))`)
-        : '';
-      statusEl.style.color = (res.ocrSummary && res.ocrSummary.failedPages.length) ? '#b45309' : '#15803d';
-      statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} diagram(s) from '${file.name}'${ocrNote}.`;
+      const modeNote = res.aiSummary
+        ? formatAiEngineStatusNote(res.aiSummary)
+        : (res.ocrSummary && res.ocrSummary.triggeredPages.length
+          ? (res.ocrSummary.failedPages.length
+            ? ` (OCR partial: ${res.ocrSummary.succeededPages.length}/${res.ocrSummary.triggeredPages.length} scanned page(s); ${res.ocrSummary.failedPages.length} kept PDF.js)`
+            : ` (OCR: ${res.ocrSummary.succeededPages.length} scanned page(s))`)
+          : '');
+      statusEl.style.color = (res.aiSummary || (res.ocrSummary && res.ocrSummary.failedPages.length)) ? '#b45309' : '#15803d';
+      statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} diagram(s) from '${file.name}'${modeNote}.`;
       renderExtractedImagesPreview(res.images, barEl, res.questions, 'ce');
     } else if (ext === 'xlsx' || ext === 'xls') {
       if (typeof XLSX !== 'undefined') {
@@ -5639,6 +6050,7 @@ async function handleQuestionFilePick(input){
   if (!file) return;
   const statusEl = document.getElementById('importFileStatus');
   const barEl = document.getElementById('importExtractedImagesBar');
+  const engineOpts = getExtractionEngineOptions('import');
   if (statusEl) {
     statusEl.style.display = 'block';
     statusEl.style.color = '#7c3aed';
@@ -5649,7 +6061,8 @@ async function handleQuestionFilePick(input){
     const ext = file.name.split('.').pop().toLowerCase();
     if (ext === 'pdf') {
       const buffer = await file.arrayBuffer();
-      const res = await parsePdfDocument(buffer, {
+      const res = await processPdfWithSelectedEngine(buffer, file.name, {
+        ...engineOpts,
         onProgress: (msg) => { if (statusEl) { statusEl.style.color = '#7c3aed'; statusEl.innerText = msg; } }
       });
       window.tempImportQuestions = res.questions;
@@ -5657,13 +6070,15 @@ async function handleQuestionFilePick(input){
       window.lastDiagnosticReport = res.diagnosticReport || [];
       document.getElementById('importQuestionsTextArea').value = formatQuestionsAsPipeText(res.questions);
       if (statusEl) {
-        const ocrNote = res.ocrSummary && res.ocrSummary.triggeredPages.length
-          ? (res.ocrSummary.failedPages.length
-            ? ` (OCR partial: ${res.ocrSummary.succeededPages.length}/${res.ocrSummary.triggeredPages.length})`
-            : ` (OCR: ${res.ocrSummary.succeededPages.length} page(s))`)
-          : '';
-        statusEl.style.color = (res.ocrSummary && res.ocrSummary.failedPages.length) ? '#b45309' : '#15803d';
-        statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} diagram(s) from '${file.name}'${ocrNote}.`;
+        const modeNote = res.aiSummary
+          ? formatAiEngineStatusNote(res.aiSummary)
+          : (res.ocrSummary && res.ocrSummary.triggeredPages.length
+            ? (res.ocrSummary.failedPages.length
+              ? ` (OCR partial: ${res.ocrSummary.succeededPages.length}/${res.ocrSummary.triggeredPages.length})`
+              : ` (OCR: ${res.ocrSummary.succeededPages.length} page(s))`)
+            : '');
+        statusEl.style.color = (res.aiSummary || (res.ocrSummary && res.ocrSummary.failedPages.length)) ? '#b45309' : '#15803d';
+        statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} diagram(s) from '${file.name}'${modeNote}.`;
       }
       renderExtractedImagesPreview(res.images, barEl, res.questions, 'import');
     } else if (ext === 'xlsx' || ext === 'xls') {
@@ -5771,6 +6186,7 @@ async function handleModalFilePick(input){
   if (!file) return;
   const statusEl = document.getElementById('modalFileStatus');
   const barEl = document.getElementById('modalExtractedImagesBar');
+  const engineOpts = getExtractionEngineOptions('modal');
   if (statusEl) {
     statusEl.style.display = 'block';
     statusEl.style.color = '#2563eb';
@@ -5781,7 +6197,8 @@ async function handleModalFilePick(input){
     const ext = file.name.split('.').pop().toLowerCase();
     if (ext === 'pdf') {
       const buffer = await file.arrayBuffer();
-      const res = await parsePdfDocument(buffer, {
+      const res = await processPdfWithSelectedEngine(buffer, file.name, {
+        ...engineOpts,
         onProgress: (msg) => { if (statusEl) { statusEl.style.color = '#2563eb'; statusEl.innerText = msg; } }
       });
       window.tempModalQuestions = res.questions;
@@ -5789,13 +6206,15 @@ async function handleModalFilePick(input){
       window.lastDiagnosticReport = res.diagnosticReport || [];
       document.getElementById('modalQuestionsText').value = formatQuestionsAsPipeText(res.questions);
       if (statusEl) {
-        const ocrNote = res.ocrSummary && res.ocrSummary.triggeredPages.length
-          ? (res.ocrSummary.failedPages.length
-            ? ` (OCR partial: ${res.ocrSummary.succeededPages.length}/${res.ocrSummary.triggeredPages.length})`
-            : ` (OCR: ${res.ocrSummary.succeededPages.length} page(s))`)
-          : '';
-        statusEl.style.color = (res.ocrSummary && res.ocrSummary.failedPages.length) ? '#b45309' : '#15803d';
-        statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} diagram(s) from '${file.name}'${ocrNote}.`;
+        const modeNote = res.aiSummary
+          ? formatAiEngineStatusNote(res.aiSummary)
+          : (res.ocrSummary && res.ocrSummary.triggeredPages.length
+            ? (res.ocrSummary.failedPages.length
+              ? ` (OCR partial: ${res.ocrSummary.succeededPages.length}/${res.ocrSummary.triggeredPages.length})`
+              : ` (OCR: ${res.ocrSummary.succeededPages.length} page(s))`)
+            : '');
+        statusEl.style.color = (res.aiSummary || (res.ocrSummary && res.ocrSummary.failedPages.length)) ? '#b45309' : '#15803d';
+        statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} diagram(s) from '${file.name}'${modeNote}.`;
       }
       renderExtractedImagesPreview(res.images, barEl, res.questions, 'modal');
     } else if (ext === 'xlsx' || ext === 'xls') {
@@ -5902,9 +6321,13 @@ async function publishDraftExam(examId){
   const bad = (ex.questions || []).filter(q => {
     const stem = (q.q || '').trim();
     const opts = q.opts || [];
-    const hasOptImgs = Array.isArray(q.optionImages) && q.optionImages.length === 4;
-    return !stem || q.review_status === 'needs_review' ||
-      (q.type !== 'blank' && !hasOptImgs && opts.length < 4);
+    const qt = String(q.questionType || '').toUpperCase();
+    const isNonMcq = (q.type === 'blank') || qt === 'DESCRIPTIVE' || qt === 'FILL_IN_THE_BLANK';
+    const isTrueFalse = qt === 'TRUE_FALSE';
+    const hasOptImgs = Array.isArray(q.optionImages) && q.optionImages.filter(Boolean).length === 4;
+    const missingStem = !stem && !q.image;
+    const missingOpts = isNonMcq ? false : (isTrueFalse ? opts.length < 2 : (!hasOptImgs && opts.length < 4));
+    return missingStem || q.review_status === 'needs_review' || missingOpts;
   });
   if(bad.length > 0){
     const nums = bad.map(q => 'Q' + (q.num || '?')).slice(0, 10).join(', ');
@@ -5985,7 +6408,15 @@ function renderQmQuestionsList(ex){
     return;
   }
   const flaggedCount = ex.questions.filter(q => q.review_status === 'needs_review').length;
-  const incompleteCount = ex.questions.filter(q => (!q.q && !q.image) || ((q.opts || []).length < 2 && q.type !== 'blank')).length;
+  const incompleteCount = ex.questions.filter(q => {
+    const qt = String(q.questionType || '').toUpperCase();
+    const isNonMcq = (q.type === 'blank') || qt === 'DESCRIPTIVE' || qt === 'FILL_IN_THE_BLANK';
+    const isTrueFalse = qt === 'TRUE_FALSE';
+    const hasOptImgs = Array.isArray(q.optionImages) && q.optionImages.filter(Boolean).length === 4;
+    const missingStem = !(q.q || '').trim() && !q.image;
+    const missingOpts = isNonMcq ? false : (isTrueFalse ? (q.opts || []).length < 2 : (!hasOptImgs && (q.opts || []).length < 4));
+    return missingStem || missingOpts;
+  }).length;
   let html = `
     <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:10px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:10px;font-size:12px">
       <span><b>Total:</b> ${ex.questions.length} Questions</span>
@@ -6040,12 +6471,56 @@ function renderQmQuestionsList(ex){
     window.SWRenderer.renderMath(list);
   }
 }
+function toggleQmAddTypeFields(){
+  const t = (document.getElementById('qmAddQType') && document.getElementById('qmAddQType').value) || 'mcq';
+  const isBlank = (t === 'blank');
+  const qTextEl = document.getElementById('qmAddQText');
+  const optAEl = document.getElementById('qmAddOptA');
+  const mcqGrid = document.getElementById('qmAddMcqOptsGrid');
+  const ansBox = document.getElementById('qmAddAnsBox');
+  const blankBox = document.getElementById('qmAddBlankAnsBox');
+  if(qTextEl) qTextEl.required = !isBlank;
+  if(optAEl) optAEl.required = !isBlank;
+  if(mcqGrid) mcqGrid.style.display = isBlank ? 'none' : 'grid';
+  if(ansBox) ansBox.style.display = isBlank ? 'none' : 'block';
+  if(blankBox) blankBox.style.display = isBlank ? 'block' : 'none';
+}
+
+function updateQmAddImagePreview(val){
+  const box = document.getElementById('qmAddImagePreviewBox');
+  const img = document.getElementById('qmAddImagePreview');
+  if(!box || !img) return;
+  const v = (val || '').trim();
+  if(v){ img.src = v; box.style.display = 'block'; }
+  else { box.style.display = 'none'; img.src = ''; }
+}
+
+function handleQmAddImageUpload(input){
+  if(input.files && input.files[0]){
+    const reader = new FileReader();
+    reader.onload = function(e){
+      const el = document.getElementById('qmAddImage');
+      if(el) el.value = e.target.result;
+      updateQmAddImagePreview(e.target.result);
+    };
+    reader.readAsDataURL(input.files[0]);
+  }
+}
+
 function handleAddSingleQuestionFromModal(e){
   e.preventDefault();
   const examId = parseInt(document.getElementById('qmAddExamId').value);
   const ex = exams.find(x => x.id === examId);
   if(!ex) return;
+  const qTypeVal = (document.getElementById('qmAddQType') && document.getElementById('qmAddQType').value) || 'mcq';
+  const isBlank = (qTypeVal === 'blank');
   const qText = document.getElementById('qmAddQText').value.trim();
+  const qImage = (document.getElementById('qmAddImage') && document.getElementById('qmAddImage').value.trim()) || '';
+  const correctText = (document.getElementById('qmAddCorrectText') && document.getElementById('qmAddCorrectText').value.trim()) || '';
+  if(!qText && !qImage){
+    alert('Please provide either question text or a question image.');
+    return;
+  }
   const passage = document.getElementById('qmAddPassage').value.trim();
   const optA = document.getElementById('qmAddOptA').value.trim();
   const optB = document.getElementById('qmAddOptB').value.trim();
@@ -6056,21 +6531,34 @@ function handleAddSingleQuestionFromModal(e){
   const exp = document.getElementById('qmAddExp').value.trim();
 
   if(!ex.questions) ex.questions = [];
-  ex.questions.push({
+  const newQ = buildStructuredQuestion({
     num: ex.questions.length + 1,
+    type: isBlank ? 'blank' : 'mcq',
+    questionType: isBlank ? 'FILL_IN_THE_BLANK' : 'MCQ',
     q: qText,
+    image: qImage || undefined,
+    correct_text: isBlank ? correctText : undefined,
     passage,
-    opts: [optA, optB, optC, optD].filter(Boolean),
-    ans,
+    opts: isBlank ? [] : [optA, optB, optC, optD].filter(Boolean),
+    ans: isBlank ? null : ans,
     marks,
-    explanation: exp
+    explanation: exp,
+    review_status: 'verified'
   });
+  if(isBlank){
+    newQ.opts = [];
+    newQ.options_structured = [];
+  }
+  ex.questions.push(newQ);
   saveAllState();
   if(typeof dbSaveExam === 'function') dbSaveExam(ex);
   renderAll();
   openQuestionManagerModal(examId);
   document.getElementById('qmAddQText').value = '';
   document.getElementById('qmAddPassage').value = '';
+  if(document.getElementById('qmAddImage')) document.getElementById('qmAddImage').value = '';
+  if(document.getElementById('qmAddCorrectText')) document.getElementById('qmAddCorrectText').value = '';
+  updateQmAddImagePreview('');
 }
 function deleteQmQuestion(examId, qIdx){
   const ex = exams.find(x => x.id === examId);
@@ -6174,12 +6662,27 @@ function updateEqLivePreview() {
   window.SWRenderer.renderMath(box);
 }
 
+function toggleEqTypeFields(){
+  const eqType = (document.getElementById('eqQType') && document.getElementById('eqQType').value) || 'mcq';
+  const isBlank = (eqType === 'blank');
+  const blankBox = document.getElementById('eqBlankAnsBox');
+  const optAEl = document.getElementById('eqOptA');
+  if(blankBox) blankBox.style.display = isBlank ? 'block' : 'none';
+  if(optAEl && isBlank) optAEl.required = false;
+}
+
 function openEditQModal(examId, qIdx){
   const ex = exams.find(e => e.id === examId);
   if(!ex || !ex.questions || !ex.questions[qIdx]) return;
   const q = ex.questions[qIdx];
   document.getElementById('eqExamId').value = examId;
   document.getElementById('eqQIndex').value = qIdx;
+  if(document.getElementById('eqQType')){
+    document.getElementById('eqQType').value = (q.type === 'blank') ? 'blank' : 'mcq';
+  }
+  if(document.getElementById('eqCorrectText')){
+    document.getElementById('eqCorrectText').value = q.correct_text || '';
+  }
   document.getElementById('eqText').value = q.q || '';
   document.getElementById('eqPassage').value = q.passage || '';
   document.getElementById('eqOptA').value = (q.opts && q.opts[0]) || '';
@@ -6187,6 +6690,10 @@ function openEditQModal(examId, qIdx){
   document.getElementById('eqOptC').value = (q.opts && q.opts[2]) || '';
   document.getElementById('eqOptD').value = (q.opts && q.opts[3]) || '';
   const optImgs = q.optionImages || [];
+  const qt = String(q.questionType || '').toUpperCase();
+  const isDescriptiveOrBlank = (q.type === 'blank') || (qt === 'DESCRIPTIVE') || (qt === 'FILL_IN_THE_BLANK') || (q.type === 'blank') || ((q.opts || []).length === 0 && !optImgs.some(Boolean));
+  document.getElementById('eqOptA').required = !isDescriptiveOrBlank;
+  toggleEqTypeFields();
   document.getElementById('eqOptImgA').value = optImgs[0] || '';
   document.getElementById('eqOptImgB').value = optImgs[1] || '';
   document.getElementById('eqOptImgC').value = optImgs[2] || '';
@@ -6220,6 +6727,13 @@ function handleSaveEditQuestion(e){
   ];
 
   const editedText = document.getElementById('eqText').value.trim();
+  const editedImg = document.getElementById('eqImage').value.trim();
+  if (!editedText && !editedImg) {
+    alert('Please provide either question text or a question image.');
+    return;
+  }
+  const eqType = (document.getElementById('eqQType') && document.getElementById('eqQType').value) || ((ex.questions[qIdx].type === 'blank') ? 'blank' : 'mcq');
+  const eqCorrectText = (document.getElementById('eqCorrectText') && document.getElementById('eqCorrectText').value.trim()) || '';
   const editedOpts = [
     document.getElementById('eqOptA').value.trim(),
     document.getElementById('eqOptB').value.trim(),
@@ -6237,18 +6751,34 @@ function handleSaveEditQuestion(e){
     document.getElementById('eqReviewStatus').value = 'needs_review';
   }
 
-  ex.questions[qIdx] = buildStructuredQuestion({
-    ...ex.questions[qIdx],
+  const prevQ = ex.questions[qIdx];
+  const prevQt = String(prevQ.questionType || '').toUpperCase();
+  const isDescriptiveOrBlank = (eqType === 'blank') || (prevQt === 'DESCRIPTIVE') || (prevQt === 'FILL_IN_THE_BLANK') || (prevQ.type === 'blank');
+  if (!isDescriptiveOrBlank && editedOpts.length === 0 && !optImgs.some(Boolean)) {
+    alert('Option A is required for MCQ questions.');
+    return;
+  }
+
+  const updatedQ = buildStructuredQuestion({
+    ...prevQ,
+    type: (eqType === 'blank') ? 'blank' : (prevQ.type === 'blank' ? 'mcq' : prevQ.type),
+    questionType: (eqType === 'blank') ? 'FILL_IN_THE_BLANK' : (prevQt === 'DESCRIPTIVE' ? 'DESCRIPTIVE' : 'MCQ'),
     q: editedText,
+    correct_text: (eqType === 'blank') ? eqCorrectText : undefined,
     passage: document.getElementById('eqPassage').value.trim(),
-    opts: editedOpts,
-    optionImages: optImgs.some(Boolean) ? optImgs : undefined,
-    ans: parseInt(document.getElementById('eqAns').value) || 0,
+    opts: (eqType === 'blank') ? [] : editedOpts,
+    optionImages: (eqType === 'blank') ? undefined : (optImgs.some(Boolean) ? optImgs : undefined),
+    ans: (eqType === 'blank') ? null : (editedOpts.length > 0 ? (parseInt(document.getElementById('eqAns').value) || 0) : null),
     marks: parseFloat(document.getElementById('eqMarks').value) || 1.0,
     review_status: reviewStatus,
     explanation: document.getElementById('eqExp').value.trim(),
-    image: document.getElementById('eqImage').value.trim()
+    image: editedImg
   });
+  if (isDescriptiveOrBlank && updatedQ.opts.length === 0) {
+    updatedQ.opts = [];
+    updatedQ.options_structured = [];
+  }
+  ex.questions[qIdx] = updatedQ;
   saveAllState();
   if(typeof dbSaveExam === 'function') dbSaveExam(ex);
   renderAll();
@@ -6636,6 +7166,13 @@ function renderCandidatesFoldersAndTable(){
               : `<span style="font-size:16px">👤</span>`
             }
             <b>${escapeHtml(pName)}</b>
+            ${(() => {
+              const accMap = window.swAccommodationsCache || {};
+              const activeAcc = Object.values(accMap).filter(a => a && String(a.roll || '').toLowerCase() === String(u || '').toLowerCase() && Number(a.extraMinutes) > 0);
+              if (!activeAcc.length) return '';
+              const maxExtra = Math.max(...activeAcc.map(a => Number(a.extraMinutes) || 0));
+              return `<span title="Scribe extra time assigned" style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;padding:1px 6px;border-radius:10px;font-size:11px;font-weight:700">⏱️ +${maxExtra}m Scribe</span>`;
+            })()}
           </div>
         </td>
         <td><code style="background:#f1f5f9;padding:3px 8px;border-radius:4px;font-weight:700;color:#1e40af">${escapeHtml(u)}</code></td>
@@ -6651,6 +7188,7 @@ function renderCandidatesFoldersAndTable(){
               </span>
             `).join('')}
             <button type="button" class="btn" style="padding:2px 7px;font-size:12px;background:#f8fafc;border:1px solid #cbd5e1;color:#0284c7;font-weight:700" onclick='openAdminEditStudentCoursesModal("${escapeHtml(u)}", "${escapeHtml(pName)}", ${JSON.stringify(candCourses)})'>✏️ Edit</button>
+            <button type="button" class="btn" style="padding:2px 7px;font-size:12px;background:#fef3c7;border:1px solid #fcd34d;color:#92400e;font-weight:700" onclick='openScribeExtraTimeModal("${escapeHtml(u)}", "${escapeHtml(pName)}")'>⏱️ Scribe</button>
           </div>
         </td>
         <td>
@@ -7019,6 +7557,263 @@ function handleSaveCandidateCourses(e){
   showFlash(`Updated course enrollment for candidate ${u}.`);
 }
 
+window.swAccommodationsCache = window.swAccommodationsCache || {};
+
+async function loadScribeAccommodations(roll = '') {
+  try {
+    const csrf = typeof swGetCsrfToken === 'function' ? await swGetCsrfToken() : '';
+    const headers = { 'Content-Type': 'application/json' };
+    if (csrf) headers['X-CSRF-Token'] = csrf;
+    const payload = { action: 'get_scribe_accommodations', roll };
+    if (typeof window !== 'undefined' && window.swAdminPass) payload.adminPass = window.swAdminPass;
+    else if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('sw_xampp_admin_pass')) payload.adminPass = sessionStorage.getItem('sw_xampp_admin_pass');
+    const resp = await fetch('admin.php?api=1', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(payload)
+    });
+    const data = await resp.json();
+    if (data && data.success) {
+      window.swAccommodationsCache = data.accommodations || {};
+      return data;
+    }
+  } catch (e) {}
+  return { accommodations: window.swAccommodationsCache || {}, auditLog: [] };
+}
+
+function renderScribeAuditHistory(logs) {
+  const box = document.getElementById('scribeAuditHistoryBody');
+  if (!box) return;
+  if (!Array.isArray(logs) || logs.length === 0) {
+    box.innerHTML = '<div style="color:#64748b">No accommodation changes recorded for this candidate yet.</div>';
+    return;
+  }
+  box.innerHTML = logs.map(entry => {
+    const exObj = (exams || []).find(e => parseInt(e.id) === parseInt(entry.examId));
+    const exTitle = exObj ? exObj.title : ('Exam #' + entry.examId);
+    return `<div style="padding:4px 0;border-bottom:1px solid #e2e8f0">
+      <b>${escapeHtml(entry.timestamp || '')}</b> • ${escapeHtml(exTitle)}:
+      <span style="color:#1d4ed8;font-weight:700">${Number(entry.previousExtraMinutes || 0)}m → ${Number(entry.newExtraMinutes || 0)}m</span>
+      ${entry.reason ? ` (${escapeHtml(entry.reason)})` : ''}
+      <span style="color:#64748b">by ${escapeHtml(entry.adminActor || 'admin')}</span>
+    </div>`;
+  }).join('');
+}
+
+function onScribeExamChange() {
+  const roll = (document.getElementById('scribeCandRollInput').value || '').trim();
+  const examId = parseInt(document.getElementById('scribeExamSelect').value || '0');
+  const key = roll.toUpperCase() + ':' + examId;
+  const rec = (window.swAccommodationsCache || {})[key];
+  document.getElementById('scribeExtraMinutes').value = rec ? (parseInt(rec.extraMinutes) || 0) : 0;
+  document.getElementById('scribeEnabledToggle').checked = rec ? !!rec.scribeEnabled : true;
+  document.getElementById('scribeReasonInput').value = rec ? (rec.reason || '') : '';
+}
+
+async function openScribeExtraTimeModal(u, name) {
+  document.getElementById('scribeCandRollInput').value = u;
+  document.getElementById('scribeCandSub').innerText = 'Candidate: ' + name + ' (' + u + ')';
+  const sel = document.getElementById('scribeExamSelect');
+  sel.innerHTML = (exams || []).map(ex => `<option value="${ex.id}">${escapeHtml(ex.title)} (Base: ${ex.duration || 15}m)</option>`).join('');
+  document.getElementById('scribeAuditHistoryBody').innerHTML = 'Loading...';
+  document.getElementById('scribeExtraTimeModal').style.display = 'flex';
+  const res = await loadScribeAccommodations(u);
+  onScribeExamChange();
+  renderScribeAuditHistory(res.auditLog || []);
+}
+
+function closeScribeExtraTimeModal() {
+  document.getElementById('scribeExtraTimeModal').style.display = 'none';
+}
+
+async function saveScribeExtraTimeRequest(extraMinutes, scribeEnabled, reason) {
+  const roll = (document.getElementById('scribeCandRollInput').value || '').trim();
+  const examId = parseInt(document.getElementById('scribeExamSelect').value || '0');
+  if (!roll || !examId) return;
+  const csrf = typeof swGetCsrfToken === 'function' ? await swGetCsrfToken() : '';
+  const headers = { 'Content-Type': 'application/json' };
+  if (csrf) headers['X-CSRF-Token'] = csrf;
+  const payload = {
+    action: 'save_scribe_extra_time',
+    roll,
+    examId,
+    extraMinutes,
+    scribeEnabled,
+    reason
+  };
+  if (typeof window !== 'undefined' && window.swAdminPass) payload.adminPass = window.swAdminPass;
+  else if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('sw_xampp_admin_pass')) payload.adminPass = sessionStorage.getItem('sw_xampp_admin_pass');
+  const resp = await fetch('admin.php?api=1', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify(payload)
+  });
+  const data = await resp.json();
+  if (!resp.ok || !data || !data.success) {
+    alert((data && data.error) || 'Failed to save scribe extra time.');
+    return;
+  }
+  window.swAccommodationsCache = data.accommodations || window.swAccommodationsCache;
+  renderScribeAuditHistory(data.auditLog || []);
+  onScribeExamChange();
+  renderAll();
+  showFlash(`Updated scribe extra time for ${roll} (+${extraMinutes}m).`);
+}
+
+async function handleSaveScribeExtraTime(e) {
+  e.preventDefault();
+  const mins = parseInt(document.getElementById('scribeExtraMinutes').value || '0');
+  const enabled = !!document.getElementById('scribeEnabledToggle').checked;
+  const reason = (document.getElementById('scribeReasonInput').value || '').trim();
+  await saveScribeExtraTimeRequest(mins, enabled, reason);
+}
+
+async function removeScribeExtraTime() {
+  await saveScribeExtraTimeRequest(0, false, 'Removed by admin');
+}
+
+function swFormatEpoch(ts) {
+  const n = parseInt(ts || 0, 10);
+  if (!n) return '-';
+  try { return new Date(n * 1000).toLocaleString(); } catch (e) { return String(n); }
+}
+
+function swFormatDurationMmSs(sec) {
+  const s = Math.max(0, parseInt(sec || 0, 10));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}m ${String(r).padStart(2, '0')}s`;
+}
+
+async function loadRecoveryAttempts() {
+  const tbody = document.getElementById('recoveryAttemptsTableBody');
+  const countEl = document.getElementById('lockedRecoveryCount');
+  if (!tbody) return;
+  try {
+    const data = await syncToXamppAdmin('get_recovery_attempts', {}, true);
+    if (!data || !data.success) {
+      tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:#64748b;padding:12px">${escapeHtml((data && data.error) || 'Recovery queue unavailable.')}</td></tr>`;
+      return;
+    }
+    const list = Array.isArray(data.lockedAttempts) ? data.lockedAttempts : [];
+    if (countEl) countEl.textContent = String(list.length);
+    renderRecoveryAttempts(list);
+    renderRecoveryAuditLog(Array.isArray(data.auditLog) ? data.auditLog : []);
+  } catch (e) {
+    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#ef4444;padding:12px">Failed to load recovery attempts.</td></tr>';
+  }
+}
+
+function renderRecoveryAttempts(list) {
+  const tbody = document.getElementById('recoveryAttemptsTableBody');
+  if (!tbody) return;
+  if (!Array.isArray(list) || list.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#64748b;padding:14px">No attempts currently in LOCKED_RECOVERY.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = list.map(att => {
+    const eventsHtml = (Array.isArray(att.pauseEvents) ? att.pauseEvents : []).map(ev => {
+      const ts = ev.detectedAt || ev.lockedAt || ev.resumedAt || ev.approvedAt || ev.rejectedAt || ev.pauseStartedAt || 0;
+      const reasonPart = ev.reason ? ` — ${escapeHtml(ev.reason)}` : '';
+      return `<div style="font-size:11px;color:#475569;margin-top:2px">• <b>${escapeHtml(ev.type || 'EVENT')}</b> (${escapeHtml(swFormatEpoch(ts))})${reasonPart}</div>`;
+    }).join('');
+    const scribeBadge = Number(att.scribeExtraMinutes || 0) > 0
+      ? `<span style="display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;background:#dbeafe;color:#1d4ed8;font-size:10px;font-weight:700">Scribe +${Number(att.scribeExtraMinutes)}m</span>`
+      : '';
+    const rejectedInfo = att.recoveryRejectedCount > 0
+      ? `<div style="margin-top:4px;font-size:11px;color:#b91c1c">Last rejected (${Number(att.recoveryRejectedCount)}x): ${escapeHtml(att.recoveryRejectedReason || '')}</div>`
+      : '';
+    return `<tr>
+      <td>
+        <div style="font-weight:700;color:#0f172a">${escapeHtml(att.name || att.roll || '')}</div>
+        <div style="font-size:11px;color:#64748b">Roll: ${escapeHtml(att.roll || '')}</div>
+        <div style="font-size:10px;color:#94a3b8">Token: ${escapeHtml((att.token || '').slice(0, 12))}...</div>
+      </td>
+      <td>
+        <div style="font-weight:600;color:#1e293b">${escapeHtml(att.examTitle || ('Exam #' + att.examId))}${scribeBadge}</div>
+        <div style="font-size:11px;color:#0369a1;font-weight:700">Remaining: ${escapeHtml(swFormatDurationMmSs(att.remainingSeconds))}</div>
+        <div style="font-size:11px;color:#64748b">Saved answers: ${Number(att.answeredCount || 0)}</div>
+      </td>
+      <td>
+        <div><span style="display:inline-block;padding:2px 7px;border-radius:999px;background:#fef3c7;color:#92400e;font-size:11px;font-weight:700">${escapeHtml(att.pauseState || 'LOCKED_RECOVERY')}</span></div>
+        <div style="font-size:11px;color:#334155;margin-top:4px">Pauses: <b>${Number(att.pauseCount || 0)} / ${Number(att.maxPauses || 3)}</b></div>
+        <div style="font-size:11px;color:#334155">Paused: <b>${Number(att.pausedSecondsTotal || 0)}s / ${Number(att.maxPausedSeconds || 900)}s</b></div>
+        <div style="font-size:11px;color:#64748b">Locked at: ${escapeHtml(swFormatEpoch(att.pauseStartedAt))}</div>
+      </td>
+      <td>
+        <div style="font-weight:600;color:#b45309;font-size:12px">${escapeHtml(att.lockReason || 'Pause allowance exhausted')}</div>
+        ${rejectedInfo}
+        <div style="margin-top:4px;max-height:95px;overflow-y:auto">${eventsHtml || '<span style="font-size:11px;color:#94a3b8">No pause events recorded</span>'}</div>
+      </td>
+      <td style="white-space:nowrap">
+        <button type="button" onclick="approveRecoveryAttempt('${escapeHtml(att.token || '')}')" class="btn btn-green" style="font-size:11px;padding:6px 10px;margin-right:4px">✅ Approve</button>
+        <button type="button" onclick="rejectRecoveryAttempt('${escapeHtml(att.token || '')}')" class="btn" style="background:#dc2626;color:#fff;font-size:11px;padding:6px 10px">❌ Reject</button>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+function renderRecoveryAuditLog(logs) {
+  const box = document.getElementById('recoveryAuditLogBody');
+  if (!box) return;
+  if (!Array.isArray(logs) || logs.length === 0) {
+    box.innerHTML = '<div style="color:#64748b">No recovery decisions recorded yet.</div>';
+    return;
+  }
+  box.innerHTML = logs.map(entry => {
+    const isApproved = entry.decision === 'APPROVED';
+    const badgeBg = isApproved ? '#dcfce7' : '#fee2e2';
+    const badgeColor = isApproved ? '#166534' : '#991b1b';
+    return `<div style="padding:5px 0;border-bottom:1px solid #e2e8f0">
+      <span style="display:inline-block;padding:1px 6px;border-radius:4px;background:${badgeBg};color:${badgeColor};font-weight:700;font-size:10px">${escapeHtml(entry.decision || '')}</span>
+      <b>${escapeHtml(entry.timestamp || '')}</b> • ${escapeHtml(entry.roll || '')} (Exam #${Number(entry.examId || 0)})
+      • Remaining: <b>${escapeHtml(swFormatDurationMmSs(entry.remainingSeconds))}</b>
+      ${entry.reason ? ` — <i>${escapeHtml(entry.reason)}</i>` : ''}
+      <span style="color:#64748b">by ${escapeHtml(entry.adminActor || 'admin')}</span>
+    </div>`;
+  }).join('');
+}
+
+async function approveRecoveryAttempt(token) {
+  if (!token) return;
+  const reason = window.prompt('Optional reason for approving recovery:', 'Verified disconnect issue; approved recovery');
+  if (reason === null) return;
+  const data = await syncToXamppAdmin('approve_recovery', { token, reason: reason.trim() }, false);
+  if (!data || !data.success) {
+    alert((data && data.error) || 'Failed to approve recovery.');
+    await loadRecoveryAttempts();
+    return;
+  }
+  renderRecoveryAttempts(data.lockedAttempts || []);
+  const countEl = document.getElementById('lockedRecoveryCount');
+  if (countEl) countEl.textContent = String((data.lockedAttempts || []).length);
+  renderRecoveryAuditLog(data.auditLog || []);
+  showFlash('Attempt recovery approved. Candidate may resume the same attempt.');
+}
+
+async function rejectRecoveryAttempt(token) {
+  if (!token) return;
+  const reason = window.prompt('Enter reason for rejecting recovery (required):', '');
+  if (reason === null) return;
+  if (!reason.trim()) {
+    alert('A rejection reason is required.');
+    return;
+  }
+  const data = await syncToXamppAdmin('reject_recovery', { token, reason: reason.trim() }, false);
+  if (!data || !data.success) {
+    alert((data && data.error) || 'Failed to reject recovery.');
+    await loadRecoveryAttempts();
+    return;
+  }
+  renderRecoveryAttempts(data.lockedAttempts || []);
+  const countEl = document.getElementById('lockedRecoveryCount');
+  if (countEl) countEl.textContent = String((data.lockedAttempts || []).length);
+  renderRecoveryAuditLog(data.auditLog || []);
+  showFlash('Attempt recovery rejected and recorded in audit log.');
+}
+
 function candToggleAllCourses(boxId, selectAll){
   const box = document.getElementById(boxId);
   if(!box) return;
@@ -7300,7 +8095,7 @@ function downloadRawFile(filename, content, mimeType){
 
 // WINDOW CLICK DISMISS MODALS
 window.onclick = function(e){
-  const modals = ['addQModal', 'editCodeModal', 'qManagerModal', 'editQModal', 'candidateReviewModal', 'adminVerificationModal', 'viewPhotoModal', 'adminEditStudentCoursesModal', 'changePassModal'];
+  const modals = ['addQModal', 'editCodeModal', 'qManagerModal', 'editQModal', 'candidateReviewModal', 'adminVerificationModal', 'viewPhotoModal', 'adminEditStudentCoursesModal', 'scribeExtraTimeModal', 'changePassModal'];
   modals.forEach(mId => {
     const m = document.getElementById(mId);
     if(m && e.target === m) m.style.display = 'none';

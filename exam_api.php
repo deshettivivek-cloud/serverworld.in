@@ -33,7 +33,7 @@ if ($action === 'csrf_token') {
 
 $swStateChangingActions = [
     'student_login', 'student_logout', 'save_verification_photo',
-    'verify_code', 'start_attempt', 'log_focus_event', 'save_response', 'submit_attempt'
+    'verify_code', 'start_attempt', 'heartbeat', 'log_focus_event', 'save_response', 'submit_attempt'
 ];
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' || in_array($action, $swStateChangingActions, true)) {
     swEnforceWriteSecurity($input);
@@ -143,6 +143,7 @@ if ($action === 'student_logout') {
 // ---------------------------------------------------------------------
 if ($action === 'list_exams') {
     $allExams = ExamDB::getAllExams();
+    $sessionRoll = trim((string)($_SESSION['candidate_roll'] ?? $_SESSION['student_roll'] ?? ''));
     $safeExams = [];
     foreach ($allExams as $ex) {
         if (($ex['status'] ?? 'LIVE') !== 'LIVE') continue;
@@ -150,9 +151,15 @@ if ($action === 'list_exams') {
         unset($safeExam['file'], $safeExam['paperFile']);
         if (isset($safeExam['questions']) && is_array($safeExam['questions'])) {
             foreach ($safeExam['questions'] as &$q) {
-                unset($q['ans'], $q['answer'], $q['correctAnswer'], $q['explanation']);
+                unset($q['ans'], $q['answer'], $q['correctAnswer'], $q['correct_text'], $q['correctText'], $q['accepted_answers'], $q['acceptedAnswers'], $q['explanation']);
             }
             unset($q);
+        }
+        if ($sessionRoll !== '') {
+            $acc = ExamDB::getCandidateExamAccommodation($sessionRoll, $ex['id']);
+            $safeExam['baseDuration'] = intval($ex['duration'] ?? 15);
+            $safeExam['extraMinutes'] = intval($acc['extraMinutes'] ?? 0);
+            $safeExam['scribeEnabled'] = !empty($acc['scribeEnabled']);
         }
         $safeExams[] = $safeExam;
     }
@@ -367,11 +374,30 @@ if ($action === 'start_attempt') {
     // Check if an existing IN_PROGRESS attempt exists for this session/candidate to resume
     $existingAttempts = ExamDB::getAllAttempts();
     $resumeToken = null;
+    $lockedAttempt = false;
     foreach ($existingAttempts as $att) {
         if (intval($att['examId']) === intval($exam['id']) && strtolower(trim($att['roll'])) === strtolower($roll) && ($att['status'] ?? '') === 'IN_PROGRESS') {
-            $elapsed = time() - intval($att['startTimestamp']);
-            $remaining = intval($att['durationSeconds']) - $elapsed;
-            if ($remaining > 0) {
+            $tmpAtt = $att;
+            $syncCheck = ExamDB::syncAttemptActivity($tmpAtt, false, 0);
+            if (!empty($syncCheck['locked'])) {
+                $lockedAttempt = true;
+                $resumeToken = $att['token'];
+                break;
+            }
+            if (!empty($syncCheck['expired'])) {
+                ExamDB::recordHeartbeat($att['token']);
+                if ($isSingleAttempt) {
+                    http_response_code(403);
+                    echo json_encode([
+                        'success' => false,
+                        'expired' => true,
+                        'error' => 'Your examination time has expired. Multiple attempts are prohibited.'
+                    ]);
+                    exit;
+                }
+                continue;
+            }
+            if (!$syncCheck['expired'] && $syncCheck['remainingSeconds'] > 0) {
                 $resumeToken = $att['token'];
                 break;
             }
@@ -379,9 +405,19 @@ if ($action === 'start_attempt') {
     }
 
     if ($resumeToken) {
+        $hbOrSync = ExamDB::recordHeartbeat($resumeToken);
+        if (!empty($hbOrSync['lockedRecovery']) || $lockedAttempt) {
+            http_response_code(403);
+            echo json_encode([
+                'success' => false,
+                'lockedRecovery' => true,
+                'pauseState' => 'LOCKED_RECOVERY',
+                'error' => $hbOrSync['error'] ?? 'Attempt is locked for administrator recovery approval.'
+            ]);
+            exit;
+        }
         $att = ExamDB::getAttemptByToken($resumeToken);
-        $elapsed = time() - intval($att['startTimestamp']);
-        $remaining = max(0, intval($att['durationSeconds']) - $elapsed);
+        $remaining = intval($hbOrSync['remainingSeconds'] ?? 0);
 
         $prevRoll = trim((string)($_SESSION['candidate_roll'] ?? ''));
         $prevExam = intval($_SESSION['candidate_exam_id'] ?? 0);
@@ -392,22 +428,35 @@ if ($action === 'start_attempt') {
         }
         $_SESSION['candidate_roll'] = $roll;
         $_SESSION['candidate_exam_id'] = intval($exam['id']);
+        $resumedExtraMins = intval($att['extraMinutes'] ?? 0);
+        $resumedBaseMins = intval($att['baseDurationMinutes'] ?? ($exam['duration'] ?? 15));
         echo json_encode([
             'success' => true,
             'token' => $resumeToken,
             'attemptId' => $att['id'],
             'resumed' => true,
             'remainingSeconds' => $remaining,
+            'pauseState' => $att['pauseState'] ?? 'ACTIVE',
+            'pauseCount' => intval($att['pauseCount'] ?? 0),
+            'maxPauses' => ExamDB::MAX_PAUSES_PER_ATTEMPT,
+            'pausedSecondsTotal' => intval($att['pausedSecondsTotal'] ?? 0),
+            'maxPausedSeconds' => ExamDB::MAX_PAUSED_SECONDS,
+            'extraMinutes' => $resumedExtraMins,
+            'baseDuration' => $resumedBaseMins,
+            'scribeEnabled' => !empty($att['scribeEnabled']),
             'exam' => [
                 'id' => $exam['id'],
                 'title' => $exam['title'],
                 'category' => $exam['category'] ?? 'General',
-                'duration' => $exam['duration'],
+                'duration' => $resumedBaseMins + $resumedExtraMins,
+                'baseDuration' => $resumedBaseMins,
+                'extraMinutes' => $resumedExtraMins,
                 'totalQuestions' => count($exam['questions'] ?? []),
                 'maxMarks' => $exam['maxMarks'] ?? count($exam['questions'] ?? []),
                 'certificateThreshold' => $exam['certificateThreshold'] ?? 85,
                 'questions' => array_map(function($q, $idx) {
-                    $isBlank = ($q['type'] ?? '') === 'blank' || ($q['topic'] ?? '') === 'Fill in the Blanks' || strpos($q['q'] ?? '', '__________') !== false;
+                    $qt = strtoupper(trim((string)($q['questionType'] ?? '')));
+                    $isBlank = ($q['type'] ?? '') === 'blank' || $qt === 'FILL_IN_THE_BLANK' || ($q['topic'] ?? '') === 'Fill in the Blanks' || strpos($q['q'] ?? '', '__________') !== false;
                     return [
                         'num' => $idx + 1,
                         'q' => $q['q'] ?? '',
@@ -420,7 +469,7 @@ if ($action === 'start_attempt') {
                         'content_blocks' => $q['content_blocks'] ?? null,
                         'options_structured' => $q['options_structured'] ?? null,
                         'type' => $isBlank ? 'blank' : 'mcq'
-                        // NOTE: Correct answer and original paperFile strictly omitted!
+                        // NOTE: Correct answer, correct_text, and original paperFile strictly omitted!
                     ];
                 }, $exam['questions'] ?? [], array_keys($exam['questions'] ?? []))
             ],
@@ -501,24 +550,152 @@ if ($action === 'get_attempt') {
     $_SESSION['candidate_roll'] = $attRoll;
     $_SESSION['candidate_exam_id'] = $attExamId;
 
-    $elapsed = time() - intval($attempt['startTimestamp']);
-    $remaining = max(0, intval($attempt['durationSeconds']) - $elapsed);
     $status = $attempt['status'];
+    $remaining = 0;
+    $pauseState = $attempt['pauseState'] ?? 'ACTIVE';
+    $pauseCount = intval($attempt['pauseCount'] ?? 0);
+    $pausedSecondsTotal = intval($attempt['pausedSecondsTotal'] ?? 0);
 
-    if ($remaining <= 0 && $status === 'IN_PROGRESS') {
-        $status = 'EXPIRED';
+    if ($status === 'IN_PROGRESS') {
+        $hbSync = ExamDB::recordHeartbeat($token);
+        if (!empty($hbSync['expired'])) {
+            $status = 'EXPIRED';
+            $remaining = 0;
+        } elseif (!empty($hbSync['lockedRecovery'])) {
+            $pauseState = 'LOCKED_RECOVERY';
+            $remaining = intval($hbSync['remainingSeconds'] ?? 0);
+            $pauseCount = intval($hbSync['pauseCount'] ?? $pauseCount);
+            $pausedSecondsTotal = intval($hbSync['pausedSecondsTotal'] ?? $pausedSecondsTotal);
+        } else {
+            $remaining = intval($hbSync['remainingSeconds'] ?? 0);
+            $pauseState = $hbSync['pauseState'] ?? $pauseState;
+            $pauseCount = intval($hbSync['pauseCount'] ?? $pauseCount);
+            $pausedSecondsTotal = intval($hbSync['pausedSecondsTotal'] ?? $pausedSecondsTotal);
+        }
     }
 
     echo json_encode([
         'success' => true,
         'status' => $status,
         'remainingSeconds' => $remaining,
+        'pauseState' => $pauseState,
+        'pauseCount' => $pauseCount,
+        'maxPauses' => ExamDB::MAX_PAUSES_PER_ATTEMPT,
+        'pausedSecondsTotal' => $pausedSecondsTotal,
+        'maxPausedSeconds' => ExamDB::MAX_PAUSED_SECONDS,
         'responses' => $attempt['responses'] ?? [],
         'tabSwitchCount' => intval($attempt['tabSwitchCount'] ?? 0),
         'fullscreenExitCount' => intval($attempt['fullscreenExitCount'] ?? 0),
         'focusEvents' => $attempt['focusEvents'] ?? [],
         'studentName' => $attempt['name'],
         'studentRoll' => $attempt['roll']
+    ]);
+    exit;
+}
+
+// ---------------------------------------------------------------------
+// 3b. HEARTBEAT (SERVER-AUTHORITATIVE TIMER & DISCONNECT PAUSE CHECK)
+// ---------------------------------------------------------------------
+if ($action === 'heartbeat') {
+    $token = trim($input['token'] ?? '');
+    if (empty($token)) {
+        http_response_code(400);
+        echo json_encode(['success' => false, 'error' => 'Attempt token required.']);
+        exit;
+    }
+    swValidateAttemptOwnershipForSession($token, $input);
+
+    $res = ExamDB::recordHeartbeat($token);
+    if (!empty($res['alreadySubmitted'])) {
+        http_response_code(409);
+        echo json_encode(array_merge(['success' => false], $res));
+        exit;
+    }
+    if (!empty($res['lockedRecovery']) || !empty($res['expired']) || empty($res['success'])) {
+        http_response_code(403);
+        echo json_encode(array_merge(['success' => false], $res));
+        exit;
+    }
+    echo json_encode($res);
+    exit;
+}
+
+// ---------------------------------------------------------------------
+// 3c. GET RESUMABLE ATTEMPT (CRASH / RESTART RECOVERY BY SESSION)
+// ---------------------------------------------------------------------
+if ($action === 'get_resumable_attempt') {
+    $sessionRoll = trim((string)($_SESSION['candidate_roll'] ?? $_SESSION['student_roll'] ?? ''));
+    if ($sessionRoll === '') {
+        http_response_code(401);
+        echo json_encode(['success' => false, 'error' => 'Candidate authentication required.']);
+        exit;
+    }
+    $reqExamId = intval($input['examId'] ?? $_GET['exam_id'] ?? 0);
+    $allAttempts = ExamDB::getAllAttempts();
+    $candidateAttempt = null;
+    for ($i = count($allAttempts) - 1; $i >= 0; $i--) {
+        $att = $allAttempts[$i];
+        if (strtolower(trim((string)($att['roll'] ?? ''))) !== strtolower($sessionRoll)) continue;
+        if ($reqExamId > 0 && intval($att['examId'] ?? 0) !== $reqExamId) continue;
+        if (($att['status'] ?? '') === 'IN_PROGRESS') {
+            $candidateAttempt = $att;
+            break;
+        }
+    }
+    if (!$candidateAttempt) {
+        echo json_encode(['success' => true, 'hasAttempt' => false]);
+        exit;
+    }
+
+    $hbSync = ExamDB::recordHeartbeat($candidateAttempt['token']);
+    $attExamId = intval($candidateAttempt['examId'] ?? 0);
+    if (!empty($hbSync['expired'])) {
+        echo json_encode([
+            'success' => true,
+            'hasAttempt' => false,
+            'expired' => true,
+            'examId' => $attExamId,
+            'examTitle' => $candidateAttempt['examTitle'] ?? ''
+        ]);
+        exit;
+    }
+
+    if (intval($_SESSION['candidate_exam_id'] ?? 0) !== $attExamId) {
+        if (PHP_SAPI !== 'cli' && !headers_sent()) {
+            @session_regenerate_id(true);
+        }
+    }
+    $_SESSION['candidate_roll'] = $sessionRoll;
+    $_SESSION['candidate_exam_id'] = $attExamId;
+
+    if (!empty($hbSync['lockedRecovery'])) {
+        echo json_encode([
+            'success' => true,
+            'hasAttempt' => true,
+            'lockedRecovery' => true,
+            'pauseState' => 'LOCKED_RECOVERY',
+            'token' => $candidateAttempt['token'],
+            'examId' => $attExamId,
+            'examTitle' => $candidateAttempt['examTitle'] ?? '',
+            'remainingSeconds' => intval($hbSync['remainingSeconds'] ?? 0),
+            'error' => $hbSync['error'] ?? 'Attempt is locked for administrator recovery approval.'
+        ]);
+        exit;
+    }
+
+    echo json_encode([
+        'success' => true,
+        'hasAttempt' => true,
+        'token' => $candidateAttempt['token'],
+        'examId' => $attExamId,
+        'examTitle' => $candidateAttempt['examTitle'] ?? '',
+        'accessCode' => $candidateAttempt['accessCode'] ?? '',
+        'remainingSeconds' => intval($hbSync['remainingSeconds'] ?? 0),
+        'pauseState' => $hbSync['pauseState'] ?? 'ACTIVE',
+        'pauseCount' => intval($hbSync['pauseCount'] ?? 0),
+        'pausedSecondsTotal' => intval($hbSync['pausedSecondsTotal'] ?? 0),
+        'studentName' => $candidateAttempt['name'] ?? 'Candidate',
+        'studentRoll' => $candidateAttempt['roll'] ?? $sessionRoll
     ]);
     exit;
 }

@@ -12,17 +12,41 @@ class ExamDB {
     private static $resultsFile;
     private static $attemptsFile;
     private static $responsesFile;
+    private static $accommodationsFile;
+    private static $auditLogFile;
+    private static $recoveryAuditLogFile;
+    private static $clockOverride = null;
+    private static $attemptsLockHeld = false;
+
+    public const HEARTBEAT_INTERVAL_SEC = 15;
+    public const DISCONNECT_THRESHOLD_SEC = 45;
+    public const MAX_PAUSES_PER_ATTEMPT = 3;
+    public const MAX_PAUSED_SECONDS = 900;
+
+    public static function setClockOverride(?int $ts): void {
+        self::$clockOverride = $ts;
+    }
+
+    public static function now(): int {
+        return self::$clockOverride !== null ? self::$clockOverride : time();
+    }
 
     public static function init() {
         self::$examsFile = __DIR__ . '/exams.json';
         self::$resultsFile = __DIR__ . '/results.json';
         self::$attemptsFile = __DIR__ . '/attempts.json';
         self::$responsesFile = __DIR__ . '/responses.json';
+        self::$accommodationsFile = __DIR__ . '/accommodations.json';
+        self::$auditLogFile = __DIR__ . '/scribe_audit_log.json';
+        self::$recoveryAuditLogFile = __DIR__ . '/recovery_audit_log.json';
 
         if (!file_exists(self::$examsFile)) file_put_contents(self::$examsFile, '[]');
         if (!file_exists(self::$resultsFile)) file_put_contents(self::$resultsFile, '[]');
         if (!file_exists(self::$attemptsFile)) file_put_contents(self::$attemptsFile, '[]');
         if (!file_exists(self::$responsesFile)) file_put_contents(self::$responsesFile, '[]');
+        if (!file_exists(self::$accommodationsFile)) file_put_contents(self::$accommodationsFile, '{}');
+        if (!file_exists(self::$auditLogFile)) file_put_contents(self::$auditLogFile, '[]');
+        if (!file_exists(self::$recoveryAuditLogFile)) file_put_contents(self::$recoveryAuditLogFile, '[]');
 
         // Attempt MySQL PDO connection
         try {
@@ -1174,18 +1198,130 @@ class ExamDB {
     }
 
     // -----------------------------------------------------------------
+    // SCRIBE ACCOMMODATIONS & AUDIT LOG
+    // -----------------------------------------------------------------
+    public static function normalizeAccommodationKey($roll, $examId) {
+        return strtoupper(trim((string)$roll)) . ':' . intval($examId);
+    }
+
+    public static function getAllAccommodations() {
+        if (!file_exists(self::$accommodationsFile)) return [];
+        $data = json_decode(file_get_contents(self::$accommodationsFile), true);
+        return is_array($data) ? $data : [];
+    }
+
+    public static function getCandidateExamAccommodation($roll, $examId) {
+        $normRoll = trim((string)$roll);
+        $eid = intval($examId);
+        $default = [
+            'roll' => $normRoll,
+            'examId' => $eid,
+            'extraMinutes' => 0,
+            'scribeEnabled' => false,
+            'reason' => '',
+            'updatedAt' => null,
+            'updatedBy' => null
+        ];
+        if ($normRoll === '' || $eid <= 0) return $default;
+        $all = self::getAllAccommodations();
+        $key = self::normalizeAccommodationKey($normRoll, $eid);
+        if (!isset($all[$key]) || !is_array($all[$key])) return $default;
+        return array_merge($default, $all[$key]);
+    }
+
+    public static function setCandidateExamAccommodation($roll, $examId, $extraMinutes, $scribeEnabled = true, $reason = '', $adminActor = 'admin') {
+        $normRoll = trim((string)$roll);
+        $eid = intval($examId);
+        if ($normRoll === '' || $eid <= 0) {
+            return ['error' => 'Valid candidate roll and exam ID are required.'];
+        }
+        if (filter_var($extraMinutes, FILTER_VALIDATE_INT) === false) {
+            return ['error' => 'Extra minutes must be an integer.'];
+        }
+        $mins = intval($extraMinutes);
+        if ($mins < 0 || $mins > 180) {
+            return ['error' => 'Extra minutes must be between 0 and 180.'];
+        }
+
+        $all = self::getAllAccommodations();
+        $key = self::normalizeAccommodationKey($normRoll, $eid);
+        $prev = isset($all[$key]) && is_array($all[$key]) ? $all[$key] : [
+            'extraMinutes' => 0,
+            'scribeEnabled' => false,
+            'reason' => ''
+        ];
+
+        $now = date('Y-m-d H:i:s');
+        $record = [
+            'roll' => $normRoll,
+            'examId' => $eid,
+            'extraMinutes' => $mins,
+            'scribeEnabled' => ($mins > 0) ? (bool)$scribeEnabled : false,
+            'reason' => trim((string)$reason),
+            'updatedAt' => $now,
+            'updatedBy' => trim((string)$adminActor) ?: 'admin'
+        ];
+        $all[$key] = $record;
+        file_put_contents(self::$accommodationsFile, json_encode($all, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+
+        self::appendAccommodationAuditLog([
+            'timestamp' => $now,
+            'action' => ($mins > 0) ? 'ASSIGN_EXTRA_TIME' : 'REMOVE_EXTRA_TIME',
+            'adminActor' => $record['updatedBy'],
+            'roll' => $normRoll,
+            'examId' => $eid,
+            'previousExtraMinutes' => intval($prev['extraMinutes'] ?? 0),
+            'newExtraMinutes' => $mins,
+            'previousScribeEnabled' => !empty($prev['scribeEnabled']),
+            'newScribeEnabled' => $record['scribeEnabled'],
+            'reason' => $record['reason']
+        ]);
+
+        return ['success' => true, 'accommodation' => $record];
+    }
+
+    public static function appendAccommodationAuditLog(array $entry) {
+        $logs = [];
+        if (file_exists(self::$auditLogFile)) {
+            $decoded = json_decode(file_get_contents(self::$auditLogFile), true);
+            if (is_array($decoded)) $logs = $decoded;
+        }
+        $logs[] = $entry;
+        file_put_contents(self::$auditLogFile, json_encode($logs, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+    }
+
+    public static function getAccommodationAuditLog($roll = '', $examId = 0, $limit = 100) {
+        if (!file_exists(self::$auditLogFile)) return [];
+        $logs = json_decode(file_get_contents(self::$auditLogFile), true);
+        if (!is_array($logs)) return [];
+        $normRoll = trim((string)$roll);
+        $eid = intval($examId);
+        $filtered = array_values(array_filter($logs, function($item) use ($normRoll, $eid) {
+            if ($normRoll !== '' && strcasecmp(trim((string)($item['roll'] ?? '')), $normRoll) !== 0) return false;
+            if ($eid > 0 && intval($item['examId'] ?? 0) !== $eid) return false;
+            return true;
+        }));
+        $filtered = array_reverse($filtered);
+        return array_slice($filtered, 0, max(1, intval($limit)));
+    }
+
+    // -----------------------------------------------------------------
     // ATTEMPT & RESPONSE ENGINE (SERVER-SIDE TIMER & AUTOSAVE)
     // -----------------------------------------------------------------
     public static function createAttempt($examId, $studentName, $studentUrn, $accessCode, $ip = '') {
         $exam = self::getExamById($examId);
         if (!$exam) return ['error' => 'Examination not found.'];
 
-        $durationSec = max(60, intval($exam['duration'] ?? 15) * 60);
+        $baseMinutes = max(1, intval($exam['duration'] ?? 15));
+        $acc = self::getCandidateExamAccommodation($studentUrn, $exam['id']);
+        $extraMinutes = max(0, min(180, intval($acc['extraMinutes'] ?? 0)));
+        $durationSec = max(60, ($baseMinutes + $extraMinutes) * 60);
         $token = bin2hex(random_bytes(24));
-        $now = date('Y-m-d H:i:s');
+        $nowTs = self::now();
+        $now = date('Y-m-d H:i:s', $nowTs);
 
         $attempt = [
-            'id' => time() . rand(100, 999),
+            'id' => $nowTs . rand(100, 999),
             'examId' => intval($exam['id']),
             'examTitle' => $exam['title'],
             'category' => $exam['category'] ?? 'General',
@@ -1194,8 +1330,19 @@ class ExamDB {
             'roll' => trim($studentUrn) ?: 'URN-' . rand(1000, 9999),
             'accessCode' => strtoupper(trim($accessCode)),
             'startTime' => $now,
-            'startTimestamp' => time(),
+            'startTimestamp' => $nowTs,
+            'baseDurationMinutes' => $baseMinutes,
+            'extraMinutes' => $extraMinutes,
+            'scribeEnabled' => !empty($acc['scribeEnabled']),
             'durationSeconds' => $durationSec,
+            'pauseTrackingEnabled' => true,
+            'lastHeartbeatAt' => $nowTs,
+            'lastActiveAt' => $nowTs,
+            'pausedSecondsTotal' => 0,
+            'pauseCount' => 0,
+            'pauseState' => 'ACTIVE',
+            'pauseStartedAt' => null,
+            'pauseEvents' => [],
             'status' => 'IN_PROGRESS',
             'ip' => $ip,
             'responses' => [],
@@ -1204,27 +1351,37 @@ class ExamDB {
             'created' => $now
         ];
 
-        // Save to attempts.json
-        $attempts = self::getAllAttempts();
-        $attempts[] = $attempt;
-        file_put_contents(self::$attemptsFile, json_encode($attempts, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+        // Save to attempts.json under exclusive file lock
+        $lockedWrite = self::mutateAttemptsFile(function (&$attempts) use ($attempt) {
+            $attempts[] = $attempt;
+            return ['save' => true, 'result' => ['success' => true]];
+        });
+        if (!empty($lockedWrite['__lock_error'])) {
+            return ['error' => $lockedWrite['__lock_error']];
+        }
 
         // Return student-safe data WITHOUT correct answers
         return [
             'success' => true,
             'token' => $token,
             'attemptId' => $attempt['id'],
+            'extraMinutes' => $extraMinutes,
+            'baseDuration' => $baseMinutes,
+            'scribeEnabled' => !empty($acc['scribeEnabled']),
             'exam' => [
                 'id' => $exam['id'],
                 'title' => $exam['title'],
                 'category' => $exam['category'] ?? 'General',
-                'duration' => $exam['duration'],
+                'duration' => $baseMinutes + $extraMinutes,
+                'baseDuration' => $baseMinutes,
+                'extraMinutes' => $extraMinutes,
                 'durationSeconds' => $durationSec,
                 'totalQuestions' => count($exam['questions'] ?? []),
                 'maxMarks' => $exam['maxMarks'] ?? count($exam['questions'] ?? []),
                 'certificateThreshold' => $exam['certificateThreshold'] ?? 85,
                 'questions' => array_map(function($q, $idx) {
-                    $isBlank = ($q['type'] ?? '') === 'blank' || ($q['topic'] ?? '') === 'Fill in the Blanks' || strpos($q['q'] ?? '', '__________') !== false;
+                    $qt = strtoupper(trim((string)($q['questionType'] ?? '')));
+                    $isBlank = ($q['type'] ?? '') === 'blank' || $qt === 'FILL_IN_THE_BLANK' || ($q['topic'] ?? '') === 'Fill in the Blanks' || strpos($q['q'] ?? '', '__________') !== false;
                     return [
                         'num' => $idx + 1,
                         'q' => $q['q'] ?? '',
@@ -1237,11 +1394,16 @@ class ExamDB {
                         'content_blocks' => $q['content_blocks'] ?? null,
                         'options_structured' => $q['options_structured'] ?? null,
                         'type' => $isBlank ? 'blank' : 'mcq'
-                        // NOTE: Correct answer strictly omitted!
+                        // NOTE: Correct answer and correct_text strictly omitted!
                     ];
                 }, $exam['questions'] ?? [], array_keys($exam['questions'] ?? []))
             ],
             'remainingSeconds' => $durationSec,
+            'pauseState' => 'ACTIVE',
+            'pauseCount' => 0,
+            'maxPauses' => self::MAX_PAUSES_PER_ATTEMPT,
+            'pausedSecondsTotal' => 0,
+            'maxPausedSeconds' => self::MAX_PAUSED_SECONDS,
             'responses' => []
         ];
     }
@@ -1254,205 +1416,869 @@ class ExamDB {
         return null;
     }
 
-    public static function saveResponse($token, $qIndex, $selectedOption, $isMarked = false, $focusData = []) {
-        $attempts = self::getAllAttempts();
-        $found = false;
-        $remainingSec = 0;
+    /**
+     * Server-authoritative active-time and disconnect-pause accounting.
+     * Returns ['remainingSeconds' => int, 'activeElapsed' => int, 'locked' => bool, 'expired' => bool, 'changed' => bool]
+     */
+    public static function syncAttemptActivity(array &$a, bool $recordHeartbeat = false, int $expiryGraceSec = 0): array {
+        $now = self::now();
+        $startTs = intval($a['startTimestamp'] ?? $now);
+        $durSec = max(60, intval($a['durationSeconds'] ?? 900));
+        $pausedTotal = max(0, intval($a['pausedSecondsTotal'] ?? 0));
+        $recoveryPaused = max(0, intval($a['recoveryPausedSeconds'] ?? 0));
+        $pauseCount = max(0, intval($a['pauseCount'] ?? 0));
+        $pauseState = $a['pauseState'] ?? 'ACTIVE';
+        $changed = false;
 
-        foreach ($attempts as &$a) {
-            if ($a['token'] === $token) {
-                if ($a['status'] !== 'IN_PROGRESS') {
-                    return ['error' => 'Examination is already submitted or expired.'];
+        if (($a['status'] ?? 'IN_PROGRESS') === 'EXPIRED') {
+            return ['remainingSeconds' => 0, 'activeElapsed' => $durSec, 'locked' => false, 'expired' => true, 'changed' => false];
+        }
+
+        // Legacy attempts without pauseTrackingEnabled: preserve original wall-clock behavior unless explicitly heartbeating
+        if (empty($a['pauseTrackingEnabled']) && !$recordHeartbeat) {
+            $elapsed = max(0, $now - $startTs);
+            $remaining = max(0, $durSec - $elapsed);
+            $expired = ($elapsed > ($durSec + $expiryGraceSec)) || ($expiryGraceSec === 0 && $remaining <= 0);
+            return ['remainingSeconds' => $remaining, 'activeElapsed' => min($durSec, $elapsed), 'locked' => false, 'expired' => $expired, 'changed' => false];
+        }
+
+        if (!isset($a['lastActiveAt'])) {
+            $a['lastActiveAt'] = $recordHeartbeat ? $now : $startTs;
+            $a['lastHeartbeatAt'] = $a['lastActiveAt'];
+            $a['pausedSecondsTotal'] = $pausedTotal;
+            $a['pauseCount'] = $pauseCount;
+            $a['pauseState'] = $pauseState;
+            $a['pauseStartedAt'] = $a['pauseStartedAt'] ?? null;
+            $a['pauseEvents'] = is_array($a['pauseEvents'] ?? null) ? $a['pauseEvents'] : [];
+            $changed = true;
+        }
+
+        if ($pauseState === 'LOCKED_RECOVERY') {
+            $lockAt = intval($a['pauseStartedAt'] ?? $a['lastActiveAt'] ?? $now);
+            $activeElapsed = max(0, ($lockAt - $startTs) - $pausedTotal - $recoveryPaused);
+            $remaining = max(0, $durSec - $activeElapsed);
+            if ($remaining <= 0) {
+                $a['status'] = 'EXPIRED';
+                return ['remainingSeconds' => 0, 'activeElapsed' => $durSec, 'locked' => false, 'expired' => true, 'changed' => true];
+            }
+            return ['remainingSeconds' => $remaining, 'activeElapsed' => $activeElapsed, 'locked' => true, 'expired' => false, 'changed' => $changed];
+        }
+
+        if (!empty($a['recoveryGraceUntil'])) {
+            $graceUntil = intval($a['recoveryGraceUntil']);
+            if ($now <= $graceUntil) {
+                if ($recordHeartbeat) {
+                    $reconnectWait = max(0, $now - intval($a['lastActiveAt'] ?? $now));
+                    $recoveryPaused += $reconnectWait;
+                    $a['recoveryPausedSeconds'] = $recoveryPaused;
+                    unset($a['recoveryGraceUntil']);
+                    $a['lastActiveAt'] = $now;
+                    $a['lastHeartbeatAt'] = $now;
+                    $changed = true;
+                    $activeElapsed = max(0, ($now - $startTs) - $pausedTotal - $recoveryPaused);
+                    $remaining = max(0, $durSec - $activeElapsed);
+                    $expired = ($activeElapsed > ($durSec + $expiryGraceSec)) || ($expiryGraceSec === 0 && $remaining <= 0);
+                    if ($expired) {
+                        $a['status'] = 'EXPIRED';
+                    }
+                    return [
+                        'remainingSeconds' => $remaining,
+                        'activeElapsed' => min($durSec, $activeElapsed),
+                        'locked' => false,
+                        'expired' => $expired,
+                        'changed' => $changed
+                    ];
                 }
-
-                // Check server-side timer
-                $elapsed = time() - intval($a['startTimestamp']);
-                $remainingSec = max(0, intval($a['durationSeconds']) - $elapsed);
-                if ($remainingSec <= 0) {
-                    $a['status'] = 'EXPIRED';
-                    file_put_contents(self::$attemptsFile, json_encode($attempts, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
-                    return ['error' => 'Time expired.', 'expired' => true];
-                }
-
-                if (!isset($a['responses']) || !is_array($a['responses'])) {
-                    $a['responses'] = [];
-                }
-
-                $a['responses'][$qIndex] = [
-                    'selected' => $selectedOption,
-                    'marked' => (bool)$isMarked,
-                    'timestamp' => time()
+                $anchorTs = intval($a['lastActiveAt'] ?? $now);
+                $activeElapsed = max(0, ($anchorTs - $startTs) - $pausedTotal - $recoveryPaused);
+                $remaining = max(0, $durSec - $activeElapsed);
+                return [
+                    'remainingSeconds' => $remaining,
+                    'activeElapsed' => min($durSec, $activeElapsed),
+                    'locked' => false,
+                    'expired' => ($remaining <= 0),
+                    'changed' => $changed
                 ];
+            }
+            unset($a['recoveryGraceUntil']);
+            $changed = true;
+        }
 
-                // Update focus monitoring data if provided
-                if (isset($focusData['tabSwitchCount'])) {
-                    $a['tabSwitchCount'] = intval($focusData['tabSwitchCount']);
-                }
-                if (isset($focusData['fullscreenExitCount'])) {
-                    $a['fullscreenExitCount'] = intval($focusData['fullscreenExitCount']);
-                }
-                if (isset($focusData['focusEvents']) && is_array($focusData['focusEvents'])) {
-                    $a['focusEvents'] = $focusData['focusEvents'];
-                }
+        $lastActive = intval($a['lastActiveAt']);
+        $gap = max(0, $now - $lastActive);
 
-                $found = true;
-                break;
+        if ($gap > self::DISCONNECT_THRESHOLD_SEC && !empty($a['pauseTrackingEnabled'])) {
+            $pauseStartTs = $lastActive + self::DISCONNECT_THRESHOLD_SEC;
+            $activeAtPauseStart = max(0, ($pauseStartTs - $startTs) - $pausedTotal - $recoveryPaused);
+
+            // Check if exam already expired before disconnect pause began
+            if ($activeAtPauseStart >= $durSec) {
+                $a['status'] = 'EXPIRED';
+                return ['remainingSeconds' => 0, 'activeElapsed' => $durSec, 'locked' => false, 'expired' => true, 'changed' => true];
+            }
+
+            $rawPaused = $gap - self::DISCONNECT_THRESHOLD_SEC;
+            if ($pauseCount >= self::MAX_PAUSES_PER_ATTEMPT) {
+                $a['pauseState'] = 'LOCKED_RECOVERY';
+                $a['pauseStartedAt'] = $pauseStartTs;
+                $a['pauseEvents'][] = [
+                    'type' => 'LOCKED_RECOVERY_MAX_PAUSES',
+                    'pauseStartedAt' => $pauseStartTs,
+                    'detectedAt' => $now,
+                    'gapSeconds' => $gap,
+                    'pauseCount' => $pauseCount,
+                    'pausedSecondsTotal' => $pausedTotal
+                ];
+                return [
+                    'remainingSeconds' => max(0, $durSec - $activeAtPauseStart),
+                    'activeElapsed' => $activeAtPauseStart,
+                    'locked' => true,
+                    'expired' => false,
+                    'changed' => true
+                ];
+            }
+
+            $remainingPauseBudget = max(0, self::MAX_PAUSED_SECONDS - $pausedTotal);
+            if ($rawPaused > $remainingPauseBudget) {
+                $pausedTotal = self::MAX_PAUSED_SECONDS;
+                $pauseCount++;
+                $a['pauseCount'] = $pauseCount;
+                $a['pausedSecondsTotal'] = $pausedTotal;
+                $a['pauseState'] = 'LOCKED_RECOVERY';
+                $a['pauseStartedAt'] = $pauseStartTs + $remainingPauseBudget;
+                $a['pauseEvents'][] = [
+                    'type' => 'LOCKED_RECOVERY_MAX_DURATION',
+                    'pauseStartedAt' => $pauseStartTs,
+                    'lockedAt' => $now,
+                    'gapSeconds' => $gap,
+                    'creditedPauseSeconds' => $remainingPauseBudget,
+                    'pauseCount' => $pauseCount,
+                    'pausedSecondsTotal' => $pausedTotal
+                ];
+                return [
+                    'remainingSeconds' => max(0, $durSec - $activeAtPauseStart),
+                    'activeElapsed' => $activeAtPauseStart,
+                    'locked' => true,
+                    'expired' => false,
+                    'changed' => true
+                ];
+            }
+
+            // Within pause limits: credit paused time and resume cleanly
+            $pauseCount++;
+            $pausedTotal += $rawPaused;
+            $a['pauseCount'] = $pauseCount;
+            $a['pausedSecondsTotal'] = $pausedTotal;
+            $a['pauseState'] = 'ACTIVE';
+            $a['pauseStartedAt'] = null;
+            $a['lastActiveAt'] = $now;
+            $a['lastHeartbeatAt'] = $now;
+            $a['pauseEvents'][] = [
+                'type' => 'DISCONNECT_PAUSE_RESUMED',
+                'pauseStartedAt' => $pauseStartTs,
+                'resumedAt' => $now,
+                'gapSeconds' => $gap,
+                'creditedPauseSeconds' => $rawPaused,
+                'pauseCount' => $pauseCount,
+                'pausedSecondsTotal' => $pausedTotal
+            ];
+            $changed = true;
+        } elseif ($recordHeartbeat) {
+            $a['lastActiveAt'] = $now;
+            $a['lastHeartbeatAt'] = $now;
+            $changed = true;
+        }
+
+        $activeElapsed = max(0, ($now - $startTs) - $pausedTotal - $recoveryPaused);
+        $remaining = max(0, $durSec - $activeElapsed);
+        $expired = ($activeElapsed > ($durSec + $expiryGraceSec)) || ($expiryGraceSec === 0 && $remaining <= 0);
+        if ($expired) {
+            $a['status'] = 'EXPIRED';
+            $changed = true;
+        }
+
+        return [
+            'remainingSeconds' => $remaining,
+            'activeElapsed' => min($durSec, $activeElapsed),
+            'locked' => false,
+            'expired' => $expired,
+            'changed' => $changed
+        ];
+    }
+
+    /**
+     * Atomically read, mutate, and flush attempts.json while holding flock(LOCK_EX).
+     * Never overwrites corrupt/malformed JSON with an empty array.
+     */
+    private static function mutateAttemptsFile(callable $mutator): array {
+        if (self::$attemptsLockHeld) {
+            return ['__lock_error' => 'Nested attempts lock detected.'];
+        }
+        $fp = @fopen(self::$attemptsFile, 'c+');
+        if (!$fp) {
+            return ['__lock_error' => 'Failed to open attempts storage.'];
+        }
+        if (!@flock($fp, LOCK_EX)) {
+            @fclose($fp);
+            return ['__lock_error' => 'Failed to acquire exclusive lock on attempts storage.'];
+        }
+        self::$attemptsLockHeld = true;
+        try {
+            rewind($fp);
+            $raw = stream_get_contents($fp);
+            if ($raw === false) {
+                return ['__lock_error' => 'Failed to read attempts storage.'];
+            }
+            if (trim($raw) === '') {
+                $attempts = [];
+            } else {
+                $attempts = json_decode($raw, true);
+                if (!is_array($attempts)) {
+                    return ['__lock_error' => 'Corrupt attempts JSON detected; write aborted to prevent data loss.'];
+                }
+            }
+
+            $outcome = $mutator($attempts);
+            if (!is_array($outcome)) {
+                return ['__lock_error' => 'Invalid mutator return value.'];
+            }
+            if (!empty($outcome['save'])) {
+                $encoded = json_encode($attempts, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+                if ($encoded === false) {
+                    return ['__lock_error' => 'Failed to encode attempts JSON.'];
+                }
+                rewind($fp);
+                if (!@ftruncate($fp, 0)) {
+                    return ['__lock_error' => 'Failed to truncate attempts storage.'];
+                }
+                $written = @fwrite($fp, $encoded);
+                @fflush($fp);
+                if ($written === false || $written < strlen($encoded)) {
+                    return ['__lock_error' => 'Failed to write attempts storage completely.'];
+                }
+            }
+            return is_array($outcome['result'] ?? null) ? $outcome['result'] : ['success' => true];
+        } finally {
+            self::$attemptsLockHeld = false;
+            @flock($fp, LOCK_UN);
+            @fclose($fp);
+        }
+    }
+
+    public static function recordHeartbeat($token): array {
+        $res = self::mutateAttemptsFile(function (&$attempts) use ($token) {
+            foreach ($attempts as &$a) {
+                if (($a['token'] ?? '') === $token) {
+                    if (($a['status'] ?? '') === 'SUBMITTED') {
+                        return ['save' => false, 'result' => ['error' => 'This examination has already been submitted.', 'alreadySubmitted' => true]];
+                    }
+                    if (($a['status'] ?? '') === 'EXPIRED') {
+                        return ['save' => false, 'result' => ['error' => 'Examination time has expired.', 'expired' => true, 'remainingSeconds' => 0]];
+                    }
+                    $sync = self::syncAttemptActivity($a, true, 0);
+                    if ($sync['expired']) {
+                        return ['save' => $sync['changed'], 'result' => ['error' => 'Examination time has expired.', 'expired' => true, 'remainingSeconds' => 0]];
+                    }
+                    if ($sync['locked']) {
+                        return ['save' => $sync['changed'], 'result' => [
+                            'error' => 'Pause allowance exhausted. Attempt locked for administrator recovery approval.',
+                            'lockedRecovery' => true,
+                            'pauseState' => 'LOCKED_RECOVERY',
+                            'remainingSeconds' => $sync['remainingSeconds'],
+                            'pauseCount' => intval($a['pauseCount'] ?? 0),
+                            'maxPauses' => self::MAX_PAUSES_PER_ATTEMPT,
+                            'pausedSecondsTotal' => intval($a['pausedSecondsTotal'] ?? 0),
+                            'maxPausedSeconds' => self::MAX_PAUSED_SECONDS
+                        ]];
+                    }
+                    return ['save' => $sync['changed'], 'result' => [
+                        'success' => true,
+                        'remainingSeconds' => $sync['remainingSeconds'],
+                        'pauseState' => $a['pauseState'] ?? 'ACTIVE',
+                        'pauseCount' => intval($a['pauseCount'] ?? 0),
+                        'maxPauses' => self::MAX_PAUSES_PER_ATTEMPT,
+                        'pausedSecondsTotal' => intval($a['pausedSecondsTotal'] ?? 0),
+                        'maxPausedSeconds' => self::MAX_PAUSED_SECONDS,
+                        'heartbeatIntervalSeconds' => self::HEARTBEAT_INTERVAL_SEC,
+                        'disconnectThresholdSeconds' => self::DISCONNECT_THRESHOLD_SEC
+                    ]];
+                }
+            }
+            unset($a);
+            return ['save' => false, 'result' => ['error' => 'Attempt session not found.']];
+        });
+        if (!empty($res['__lock_error'])) {
+            return ['error' => $res['__lock_error']];
+        }
+        return $res;
+    }
+
+    public static function appendRecoveryAuditLog(array $entry): bool {
+        $fp = @fopen(self::$recoveryAuditLogFile, 'c+');
+        if (!$fp) return false;
+        if (!@flock($fp, LOCK_EX)) {
+            @fclose($fp);
+            return false;
+        }
+        try {
+            rewind($fp);
+            $raw = stream_get_contents($fp);
+            $logs = (is_string($raw) && trim($raw) !== '') ? json_decode($raw, true) : [];
+            if (!is_array($logs)) {
+                return false;
+            }
+            $logs[] = $entry;
+            $encoded = json_encode($logs, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+            if ($encoded === false) return false;
+            rewind($fp);
+            @ftruncate($fp, 0);
+            $written = @fwrite($fp, $encoded);
+            @fflush($fp);
+            return $written !== false && $written >= strlen($encoded);
+        } finally {
+            @flock($fp, LOCK_UN);
+            @fclose($fp);
+        }
+    }
+
+    public static function getRecoveryAuditLog(int $limit = 100, string $token = ''): array {
+        if (!file_exists(self::$recoveryAuditLogFile)) return [];
+        $logs = json_decode(file_get_contents(self::$recoveryAuditLogFile), true);
+        if (!is_array($logs)) return [];
+        $tok = trim($token);
+        if ($tok !== '') {
+            $logs = array_values(array_filter($logs, function ($item) use ($tok) {
+                return strval($item['token'] ?? '') === $tok;
+            }));
+        }
+        $logs = array_reverse($logs);
+        return array_slice($logs, 0, max(1, $limit));
+    }
+
+    public static function getLockedRecoveryAttempts(): array {
+        $attempts = self::getAllAttempts();
+        $exams = self::getAllExams();
+        $examMap = [];
+        foreach ($exams as $ex) {
+            $examMap[intval($ex['id'] ?? 0)] = [
+                'title' => (string)($ex['title'] ?? ''),
+                'duration' => intval($ex['duration'] ?? 15)
+            ];
+        }
+        $profilesFile = __DIR__ . '/profiles.json';
+        $profiles = file_exists($profilesFile) ? json_decode(file_get_contents($profilesFile), true) : [];
+        $profileMap = [];
+        if (is_array($profiles)) {
+            foreach ($profiles as $p) {
+                $r = strtoupper(trim((string)($p['roll'] ?? $p['username'] ?? '')));
+                if ($r !== '') $profileMap[$r] = (string)($p['name'] ?? '');
             }
         }
-        unset($a);
+        $accommodations = self::getAllAccommodations();
 
-        if ($found) {
-            file_put_contents(self::$attemptsFile, json_encode($attempts, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
-            return ['success' => true, 'remainingSeconds' => $remainingSec];
+        $locked = [];
+        foreach ($attempts as $a) {
+            $status = (string)($a['status'] ?? 'IN_PROGRESS');
+            $pauseState = (string)($a['pauseState'] ?? 'ACTIVE');
+            if ($status !== 'IN_PROGRESS' || $pauseState !== 'LOCKED_RECOVERY') {
+                continue;
+            }
+            $copy = $a;
+            $sync = self::syncAttemptActivity($copy, false, 0);
+            if ($sync['expired']) {
+                continue;
+            }
+            $roll = (string)($a['studentUrn'] ?? '');
+            $examId = intval($a['examId'] ?? 0);
+            $accKey = strtoupper(trim($roll)) . ':' . $examId;
+            $acc = $accommodations[$accKey] ?? null;
+            $scribeMinutes = intval($a['scribeExtraMinutes'] ?? ($acc['extraMinutes'] ?? 0));
+            $events = is_array($a['pauseEvents'] ?? null) ? $a['pauseEvents'] : [];
+            $lockReason = 'Pause allowance exhausted';
+            for ($i = count($events) - 1; $i >= 0; $i--) {
+                $t = (string)($events[$i]['type'] ?? '');
+                if ($t === 'LOCKED_RECOVERY_MAX_PAUSES') {
+                    $lockReason = 'Maximum disconnect pauses reached (' . intval($a['pauseCount'] ?? 0) . '/' . self::MAX_PAUSES_PER_ATTEMPT . ')';
+                    break;
+                } elseif ($t === 'LOCKED_RECOVERY_MAX_DURATION') {
+                    $lockReason = 'Maximum cumulative paused duration reached (' . intval($a['pausedSecondsTotal'] ?? 0) . 's / ' . self::MAX_PAUSED_SECONDS . 's)';
+                    break;
+                }
+            }
+            $exInfo = $examMap[$examId] ?? ['title' => 'Exam #' . $examId, 'duration' => 15];
+            $candName = trim((string)($a['studentName'] ?? ''));
+            if ($candName === '' && $roll !== '') {
+                $candName = $profileMap[strtoupper(trim($roll))] ?? $roll;
+            }
+            $locked[] = [
+                'token' => (string)($a['token'] ?? ''),
+                'roll' => $roll,
+                'name' => $candName,
+                'examId' => $examId,
+                'examTitle' => $exInfo['title'],
+                'status' => $status,
+                'pauseState' => $pauseState,
+                'pauseCount' => intval($a['pauseCount'] ?? 0),
+                'maxPauses' => self::MAX_PAUSES_PER_ATTEMPT,
+                'pausedSecondsTotal' => intval($a['pausedSecondsTotal'] ?? 0),
+                'maxPausedSeconds' => self::MAX_PAUSED_SECONDS,
+                'recoveryPausedSeconds' => intval($a['recoveryPausedSeconds'] ?? 0),
+                'pauseStartedAt' => intval($a['pauseStartedAt'] ?? 0),
+                'lastActiveAt' => intval($a['lastActiveAt'] ?? 0),
+                'startTimestamp' => intval($a['startTimestamp'] ?? 0),
+                'durationSeconds' => intval($a['durationSeconds'] ?? 900),
+                'remainingSeconds' => intval($sync['remainingSeconds']),
+                'scribeExtraMinutes' => $scribeMinutes,
+                'answeredCount' => is_array($a['responses'] ?? null) ? count($a['responses']) : 0,
+                'lockReason' => $lockReason,
+                'pauseEvents' => $events,
+                'recoveryRejectedCount' => intval($a['recoveryRejectedCount'] ?? 0),
+                'recoveryRejectedReason' => (string)($a['recoveryRejectedReason'] ?? ''),
+                'recoveryRejectedAt' => intval($a['recoveryRejectedAt'] ?? 0),
+                'recoveryRejectedBy' => (string)($a['recoveryRejectedBy'] ?? '')
+            ];
         }
-        return ['error' => 'Attempt session not found.'];
+        return $locked;
+    }
+
+    public static function approveAttemptRecovery(string $token, string $adminActor = 'admin', string $reason = ''): array {
+        $tok = trim($token);
+        if ($tok === '') {
+            return ['error' => 'Attempt token is required.', 'httpCode' => 400];
+        }
+        $cleanReason = trim($reason) !== '' ? trim($reason) : 'Administrator approved recovery';
+        $actor = trim($adminActor) !== '' ? trim($adminActor) : 'admin';
+        $auditPayload = null;
+
+        $res = self::mutateAttemptsFile(function (&$attempts) use ($tok, $actor, $cleanReason, &$auditPayload) {
+            foreach ($attempts as &$a) {
+                if (($a['token'] ?? '') !== $tok) {
+                    continue;
+                }
+                if (($a['status'] ?? '') === 'SUBMITTED') {
+                    return ['save' => false, 'result' => ['error' => 'Cannot approve recovery: attempt has already been submitted.', 'httpCode' => 409]];
+                }
+                $syncBefore = self::syncAttemptActivity($a, false, 0);
+                if (($a['status'] ?? '') === 'EXPIRED' || !empty($syncBefore['expired']) || intval($syncBefore['remainingSeconds'] ?? 0) <= 0) {
+                    $a['status'] = 'EXPIRED';
+                    return ['save' => true, 'result' => ['error' => 'Cannot approve recovery: attempt has expired.', 'httpCode' => 409]];
+                }
+                if (($a['pauseState'] ?? 'ACTIVE') !== 'LOCKED_RECOVERY') {
+                    return ['save' => false, 'result' => ['error' => 'Attempt is not in LOCKED_RECOVERY state.', 'httpCode' => 409]];
+                }
+
+                $now = self::now();
+                $lockAt = intval($a['pauseStartedAt'] ?? $a['lastActiveAt'] ?? $now);
+                $waitSec = max(0, $now - $lockAt);
+                $a['recoveryPausedSeconds'] = max(0, intval($a['recoveryPausedSeconds'] ?? 0)) + $waitSec;
+                $a['pauseState'] = 'ACTIVE';
+                $a['pauseStartedAt'] = null;
+                $a['lastActiveAt'] = $now;
+                $a['lastHeartbeatAt'] = $now;
+                $a['recoveryGraceUntil'] = $now + 120;
+                $a['recoveryApprovedAt'] = $now;
+                $a['recoveryApprovedBy'] = $actor;
+                if (!is_array($a['pauseEvents'] ?? null)) {
+                    $a['pauseEvents'] = [];
+                }
+                $a['pauseEvents'][] = [
+                    'type' => 'RECOVERY_APPROVED',
+                    'approvedAt' => $now,
+                    'adminActor' => $actor,
+                    'reason' => $cleanReason,
+                    'lockedWaitSeconds' => $waitSec,
+                    'pauseCount' => intval($a['pauseCount'] ?? 0),
+                    'pausedSecondsTotal' => intval($a['pausedSecondsTotal'] ?? 0)
+                ];
+
+                $syncAfter = self::syncAttemptActivity($a, false, 0);
+                $auditPayload = [
+                    'timestamp' => date('Y-m-d H:i:s', $now),
+                    'epoch' => $now,
+                    'decision' => 'APPROVED',
+                    'token' => $tok,
+                    'roll' => (string)($a['studentUrn'] ?? ''),
+                    'name' => (string)($a['studentName'] ?? ''),
+                    'examId' => intval($a['examId'] ?? 0),
+                    'adminActor' => $actor,
+                    'reason' => $cleanReason,
+                    'lockedWaitSeconds' => $waitSec,
+                    'remainingSeconds' => intval($syncAfter['remainingSeconds']),
+                    'pauseCount' => intval($a['pauseCount'] ?? 0),
+                    'pausedSecondsTotal' => intval($a['pausedSecondsTotal'] ?? 0),
+                    'scribeExtraMinutes' => intval($a['scribeExtraMinutes'] ?? 0)
+                ];
+                return ['save' => true, 'result' => [
+                    'success' => true,
+                    'token' => $tok,
+                    'pauseState' => 'ACTIVE',
+                    'remainingSeconds' => intval($syncAfter['remainingSeconds']),
+                    'lockedWaitSeconds' => $waitSec,
+                    'pauseCount' => intval($a['pauseCount'] ?? 0),
+                    'pausedSecondsTotal' => intval($a['pausedSecondsTotal'] ?? 0)
+                ]];
+            }
+            unset($a);
+            return ['save' => false, 'result' => ['error' => 'Attempt session not found.', 'httpCode' => 404]];
+        });
+
+        if (!empty($res['__lock_error'])) {
+            return ['error' => $res['__lock_error'], 'httpCode' => 500];
+        }
+        if (!empty($res['success']) && is_array($auditPayload)) {
+            self::appendRecoveryAuditLog($auditPayload);
+        }
+        return $res;
+    }
+
+    public static function rejectAttemptRecovery(string $token, string $adminActor = 'admin', string $reason = ''): array {
+        $tok = trim($token);
+        if ($tok === '') {
+            return ['error' => 'Attempt token is required.', 'httpCode' => 400];
+        }
+        $cleanReason = trim($reason);
+        if ($cleanReason === '') {
+            return ['error' => 'A rejection reason is required.', 'httpCode' => 400];
+        }
+        $actor = trim($adminActor) !== '' ? trim($adminActor) : 'admin';
+        $auditPayload = null;
+
+        $res = self::mutateAttemptsFile(function (&$attempts) use ($tok, $actor, $cleanReason, &$auditPayload) {
+            foreach ($attempts as &$a) {
+                if (($a['token'] ?? '') !== $tok) {
+                    continue;
+                }
+                if (($a['status'] ?? '') === 'SUBMITTED') {
+                    return ['save' => false, 'result' => ['error' => 'Cannot reject recovery: attempt has already been submitted.', 'httpCode' => 409]];
+                }
+                if (($a['status'] ?? '') === 'EXPIRED') {
+                    return ['save' => false, 'result' => ['error' => 'Cannot reject recovery: attempt has expired.', 'httpCode' => 409]];
+                }
+                if (($a['pauseState'] ?? 'ACTIVE') !== 'LOCKED_RECOVERY') {
+                    return ['save' => false, 'result' => ['error' => 'Attempt is not in LOCKED_RECOVERY state.', 'httpCode' => 409]];
+                }
+
+                $now = self::now();
+                $a['recoveryRejectedAt'] = $now;
+                $a['recoveryRejectedBy'] = $actor;
+                $a['recoveryRejectedReason'] = $cleanReason;
+                $a['recoveryRejectedCount'] = intval($a['recoveryRejectedCount'] ?? 0) + 1;
+                if (!is_array($a['pauseEvents'] ?? null)) {
+                    $a['pauseEvents'] = [];
+                }
+                $a['pauseEvents'][] = [
+                    'type' => 'RECOVERY_REJECTED',
+                    'rejectedAt' => $now,
+                    'adminActor' => $actor,
+                    'reason' => $cleanReason,
+                    'pauseCount' => intval($a['pauseCount'] ?? 0),
+                    'pausedSecondsTotal' => intval($a['pausedSecondsTotal'] ?? 0)
+                ];
+
+                $sync = self::syncAttemptActivity($a, false, 0);
+                $auditPayload = [
+                    'timestamp' => date('Y-m-d H:i:s', $now),
+                    'epoch' => $now,
+                    'decision' => 'REJECTED',
+                    'token' => $tok,
+                    'roll' => (string)($a['studentUrn'] ?? ''),
+                    'name' => (string)($a['studentName'] ?? ''),
+                    'examId' => intval($a['examId'] ?? 0),
+                    'adminActor' => $actor,
+                    'reason' => $cleanReason,
+                    'remainingSeconds' => intval($sync['remainingSeconds']),
+                    'pauseCount' => intval($a['pauseCount'] ?? 0),
+                    'pausedSecondsTotal' => intval($a['pausedSecondsTotal'] ?? 0),
+                    'scribeExtraMinutes' => intval($a['scribeExtraMinutes'] ?? 0)
+                ];
+                return ['save' => true, 'result' => [
+                    'success' => true,
+                    'token' => $tok,
+                    'pauseState' => 'LOCKED_RECOVERY',
+                    'rejectedReason' => $cleanReason
+                ]];
+            }
+            unset($a);
+            return ['save' => false, 'result' => ['error' => 'Attempt session not found.', 'httpCode' => 404]];
+        });
+
+        if (!empty($res['__lock_error'])) {
+            return ['error' => $res['__lock_error'], 'httpCode' => 500];
+        }
+        if (!empty($res['success']) && is_array($auditPayload)) {
+            self::appendRecoveryAuditLog($auditPayload);
+        }
+        return $res;
+    }
+
+    public static function saveResponse($token, $qIndex, $selectedOption, $isMarked = false, $focusData = []) {
+        $res = self::mutateAttemptsFile(function (&$attempts) use ($token, $qIndex, $selectedOption, $isMarked, $focusData) {
+            foreach ($attempts as &$a) {
+                if (($a['token'] ?? '') === $token) {
+                    if (($a['status'] ?? '') !== 'IN_PROGRESS') {
+                        return ['save' => false, 'result' => ['error' => 'Examination is already submitted or expired.']];
+                    }
+
+                    // Server-authoritative timer & pause check
+                    $sync = self::syncAttemptActivity($a, true, 0);
+                    $remainingSec = $sync['remainingSeconds'];
+                    if ($sync['expired']) {
+                        return ['save' => $sync['changed'], 'result' => ['error' => 'Time expired.', 'expired' => true]];
+                    }
+                    if ($sync['locked']) {
+                        return ['save' => $sync['changed'], 'result' => ['error' => 'Attempt is locked for administrator recovery approval.', 'lockedRecovery' => true, 'pauseState' => 'LOCKED_RECOVERY']];
+                    }
+
+                    if (!isset($a['responses']) || !is_array($a['responses'])) {
+                        $a['responses'] = [];
+                    }
+
+                    $a['responses'][$qIndex] = [
+                        'selected' => $selectedOption,
+                        'marked' => (bool)$isMarked,
+                        'timestamp' => self::now()
+                    ];
+
+                    // Update focus monitoring data if provided
+                    if (isset($focusData['tabSwitchCount'])) {
+                        $a['tabSwitchCount'] = intval($focusData['tabSwitchCount']);
+                    }
+                    if (isset($focusData['fullscreenExitCount'])) {
+                        $a['fullscreenExitCount'] = intval($focusData['fullscreenExitCount']);
+                    }
+                    if (isset($focusData['focusEvents']) && is_array($focusData['focusEvents'])) {
+                        $a['focusEvents'] = $focusData['focusEvents'];
+                    }
+
+                    return ['save' => true, 'result' => ['success' => true, 'remainingSeconds' => $remainingSec]];
+                }
+            }
+            unset($a);
+            return ['save' => false, 'result' => ['error' => 'Attempt session not found.']];
+        });
+        if (!empty($res['__lock_error'])) {
+            return ['error' => $res['__lock_error']];
+        }
+        return $res;
     }
 
     public static function logFocusEvent($token, $eventType, $timestamp = null, $details = '') {
-        $attempts = self::getAllAttempts();
-        $found = false;
+        $res = self::mutateAttemptsFile(function (&$attempts) use ($token, $eventType, $timestamp, $details) {
+            foreach ($attempts as &$a) {
+                if (($a['token'] ?? '') === $token) {
+                    if (($a['status'] ?? '') !== 'IN_PROGRESS') {
+                        return ['save' => false, 'result' => ['error' => 'Examination is already submitted or expired.']];
+                    }
 
-        foreach ($attempts as &$a) {
-            if ($a['token'] === $token) {
-                if ($a['status'] !== 'IN_PROGRESS') {
-                    return ['error' => 'Examination is already submitted or expired.'];
+                    if (!isset($a['focusEvents']) || !is_array($a['focusEvents'])) {
+                        $a['focusEvents'] = [];
+                    }
+                    if (!isset($a['tabSwitchCount'])) $a['tabSwitchCount'] = 0;
+                    if (!isset($a['fullscreenExitCount'])) $a['fullscreenExitCount'] = 0;
+
+                    if ($eventType === 'tab_switch') {
+                        $a['tabSwitchCount']++;
+                    } elseif ($eventType === 'fullscreen_exit') {
+                        $a['fullscreenExitCount']++;
+                    }
+
+                    $a['focusEvents'][] = [
+                        'type' => $eventType,
+                        'timestamp' => $timestamp ?: date('Y-m-d H:i:s'),
+                        'details' => $details
+                    ];
+
+                    return ['save' => true, 'result' => ['success' => true]];
                 }
-
-                if (!isset($a['focusEvents']) || !is_array($a['focusEvents'])) {
-                    $a['focusEvents'] = [];
-                }
-                if (!isset($a['tabSwitchCount'])) $a['tabSwitchCount'] = 0;
-                if (!isset($a['fullscreenExitCount'])) $a['fullscreenExitCount'] = 0;
-
-                if ($eventType === 'tab_switch') {
-                    $a['tabSwitchCount']++;
-                } elseif ($eventType === 'fullscreen_exit') {
-                    $a['fullscreenExitCount']++;
-                }
-
-                $a['focusEvents'][] = [
-                    'type' => $eventType,
-                    'timestamp' => $timestamp ?: date('Y-m-d H:i:s'),
-                    'details' => $details
-                ];
-
-                $found = true;
-                break;
             }
+            unset($a);
+            return ['save' => false, 'result' => ['error' => 'Attempt session not found.']];
+        });
+        if (!empty($res['__lock_error'])) {
+            return ['error' => $res['__lock_error']];
         }
-        unset($a);
-
-        if ($found) {
-            file_put_contents(self::$attemptsFile, json_encode($attempts, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
-            return ['success' => true];
-        }
-        return ['error' => 'Attempt session not found.'];
+        return $res;
     }
 
     public static function submitAttempt($token, $focusData = []) {
-        $attempts = self::getAllAttempts();
-        $attempt = null;
-        $attemptIdx = -1;
+        $lockedSubmit = self::mutateAttemptsFile(function (&$attempts) use ($token, $focusData) {
+            $attempt = null;
+            $attemptIdx = -1;
 
-        foreach ($attempts as $i => $a) {
-            if ($a['token'] === $token) {
-                $attempt = $a;
-                $attemptIdx = $i;
-                break;
+            foreach ($attempts as $i => $a) {
+                if (($a['token'] ?? '') === $token) {
+                    $attempt = $a;
+                    $attemptIdx = $i;
+                    break;
+                }
             }
-        }
 
-        if (!$attempt) return ['error' => 'Attempt not found.'];
-        if ($attempt['status'] === 'SUBMITTED') {
-            return ['error' => 'This examination has already been submitted.', 'alreadySubmitted' => true];
-        }
+            if (!$attempt) {
+                return ['save' => false, 'result' => ['error' => 'Attempt not found.']];
+            }
+            if (($attempt['status'] ?? '') === 'SUBMITTED') {
+                return ['save' => false, 'result' => ['error' => 'This examination has already been submitted.', 'alreadySubmitted' => true]];
+            }
+            if (($attempt['status'] ?? '') === 'EXPIRED') {
+                return ['save' => false, 'result' => ['error' => 'Examination time has expired. Submission rejected.', 'expired' => true]];
+            }
+            $syncSub = self::syncAttemptActivity($attempts[$attemptIdx], false, 10);
+            if ($syncSub['locked']) {
+                return ['save' => $syncSub['changed'], 'result' => ['error' => 'Attempt is locked for administrator recovery approval.', 'lockedRecovery' => true, 'pauseState' => 'LOCKED_RECOVERY']];
+            }
+            if ($syncSub['expired']) {
+                return ['save' => true, 'result' => ['error' => 'Examination time has expired. Submission rejected.', 'expired' => true]];
+            }
+            $attempt = $attempts[$attemptIdx];
 
-        $exam = self::getExamById($attempt['examId']);
-        if (!$exam) return ['error' => 'Assessment data missing.'];
+            $exam = self::getExamById($attempt['examId']);
+            if (!$exam) {
+                return ['save' => false, 'result' => ['error' => 'Assessment data missing.']];
+            }
 
-        $questions = $exam['questions'] ?? [];
-        $responses = $attempt['responses'] ?? [];
-        $correctCount = 0;
-        $incorrectCount = 0;
-        $unansweredCount = 0;
-        $obtainedMarks = 0.0;
-        $totalMarks = 0.0;
-        $solutions = [];
+            $questions = $exam['questions'] ?? [];
+            $responses = $attempt['responses'] ?? [];
+            $correctCount = 0;
+            $incorrectCount = 0;
+            $unansweredCount = 0;
+            $obtainedMarks = 0.0;
+            $totalMarks = 0.0;
+            $solutions = [];
 
-        foreach ($questions as $idx => $q) {
-            $qMarks = floatval($q['marks'] ?? 1.0);
-            $totalMarks += $qMarks;
-            $userAns = isset($responses[$idx]) ? $responses[$idx]['selected'] : null;
-            $correctAnsIdx = intval($q['ans'] ?? 0);
-            $correctAnsLetter = self::normalizeAnsLetter($correctAnsIdx);
+            foreach ($questions as $idx => $q) {
+                $qMarks = floatval($q['marks'] ?? 1.0);
+                $totalMarks += $qMarks;
+                $userAns = isset($responses[$idx]) ? $responses[$idx]['selected'] : null;
+                $correctAnsIdx = intval($q['ans'] ?? 0);
+                $correctAnsLetter = self::normalizeAnsLetter($correctAnsIdx);
+                $expectedTextRaw = trim((string)($q['correct_text'] ?? ''));
+                $qtUpper = strtoupper(trim((string)($q['questionType'] ?? '')));
+                $isDescriptiveOpen = ($qtUpper === 'DESCRIPTIVE') || ((($q['type'] ?? '') === 'blank') && empty($q['opts']) && $expectedTextRaw === '');
+                $isImageTypedBlank = !$isDescriptiveOpen && (($q['type'] ?? '') === 'blank') && ($expectedTextRaw !== '' || !empty($q['image']));
 
-            $isCorrect = false;
-            if ($userAns !== null && $userAns !== '') {
-                $isTextQ = ($q['topic'] ?? '') === 'Fill in the Blanks' || !empty($q['is_blank']) || ($q['type'] ?? '') === 'blank' || strpos($q['q'] ?? '', '__________') !== false || !is_numeric($userAns);
-                if ($isTextQ && !is_numeric($userAns)) {
-                    $cleanUser = strtolower(preg_replace('/[^a-z0-9]/', '', (string)$userAns));
-                    $correctText = isset($q['opts'][$correctAnsIdx]) ? $q['opts'][$correctAnsIdx] : ($q['correct_text'] ?? ($q['ans'] ?? ''));
-                    $cleanCorrect = strtolower(preg_replace('/[^a-z0-9]/', '', (string)$correctText));
-                    if (!empty($cleanUser) && ($cleanUser === $cleanCorrect || strpos($cleanCorrect, $cleanUser) !== false || strpos($cleanUser, $cleanCorrect) !== false)) {
-                        $isCorrect = true;
-                    }
-                    if (!$isCorrect && !empty($q['opts']) && is_array($q['opts'])) {
-                        foreach ($q['opts'] as $alt) {
-                            $cleanAlt = strtolower(preg_replace('/[^a-z0-9]/', '', (string)$alt));
-                            if (!empty($cleanAlt) && ($cleanUser === $cleanAlt || strpos($cleanAlt, $cleanUser) !== false || strpos($cleanUser, $cleanAlt) !== false)) {
+                $isCorrect = false;
+                if ($userAns !== null && trim((string)$userAns) !== '') {
+                    if ($isDescriptiveOpen) {
+                        $isCorrect = false; // Open-ended descriptive question requires manual review
+                    } elseif ($isImageTypedBlank) {
+                        $normUser = strtolower(preg_replace('/\s+/', ' ', trim((string)$userAns)));
+                        if ($expectedTextRaw !== '') {
+                            $variants = array_filter(array_map(function($v) {
+                                return strtolower(preg_replace('/\s+/', ' ', trim($v)));
+                            }, explode(',', $expectedTextRaw)), function($v) {
+                                return $v !== '';
+                            });
+                            if (in_array($normUser, $variants, true)) {
                                 $isCorrect = true;
-                                break;
+                            }
+                        }
+                    } else {
+                        $isTextQ = ($q['topic'] ?? '') === 'Fill in the Blanks' || !empty($q['is_blank']) || ($q['type'] ?? '') === 'blank' || strpos($q['q'] ?? '', '__________') !== false || !is_numeric($userAns);
+                        if ($isTextQ && !is_numeric($userAns)) {
+                            $cleanUser = strtolower(preg_replace('/[^a-z0-9]/', '', (string)$userAns));
+                            $correctText = isset($q['opts'][$correctAnsIdx]) ? $q['opts'][$correctAnsIdx] : ($q['correct_text'] ?? ($q['ans'] ?? ''));
+                            $cleanCorrect = strtolower(preg_replace('/[^a-z0-9]/', '', (string)$correctText));
+                            if (!empty($cleanUser) && ($cleanUser === $cleanCorrect || strpos($cleanCorrect, $cleanUser) !== false || strpos($cleanUser, $cleanCorrect) !== false)) {
+                                $isCorrect = true;
+                            }
+                            if (!$isCorrect && !empty($q['opts']) && is_array($q['opts'])) {
+                                foreach ($q['opts'] as $alt) {
+                                    $cleanAlt = strtolower(preg_replace('/[^a-z0-9]/', '', (string)$alt));
+                                    if (!empty($cleanAlt) && ($cleanUser === $cleanAlt || strpos($cleanAlt, $cleanUser) !== false || strpos($cleanUser, $cleanAlt) !== false)) {
+                                        $isCorrect = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        } else {
+                            $userAnsIdx = self::normalizeAnsIndex($userAns);
+                            if ($userAnsIdx === $correctAnsIdx) {
+                                $isCorrect = true;
                             }
                         }
                     }
-                } else {
-                    $userAnsIdx = self::normalizeAnsIndex($userAns);
-                    if ($userAnsIdx === $correctAnsIdx) {
-                        $isCorrect = true;
+
+                    if ($isCorrect) {
+                        $correctCount++;
+                        $obtainedMarks += $qMarks;
+                    } else {
+                        $incorrectCount++;
                     }
+                } else {
+                    $unansweredCount++;
                 }
 
-                if ($isCorrect) {
-                    $correctCount++;
-                    $obtainedMarks += $qMarks;
-                } else {
-                    $incorrectCount++;
-                }
-            } else {
-                $unansweredCount++;
+                $solCorrectDisplay = $isImageTypedBlank ? ($expectedTextRaw !== '' ? $expectedTextRaw : '') : $correctAnsLetter;
+                $solutions[] = [
+                    'num' => $idx + 1,
+                    'type' => $isImageTypedBlank ? 'blank' : (($q['type'] ?? '') === 'blank' ? 'blank' : 'mcq'),
+                    'q' => $q['q'] ?? '',
+                    'opts' => $q['opts'] ?? [],
+                    'userAns' => $userAns,
+                    'correctAns' => $solCorrectDisplay,
+                    'correctText' => $expectedTextRaw,
+                    'isCorrect' => $isCorrect,
+                    'explanation' => $q['explanation'] ?? '',
+                    'topic' => $q['topic'] ?? '',
+                    'image' => $q['image'] ?? ($q['img'] ?? ($q['image_url'] ?? '')),
+                    'optionImages' => $q['optionImages'] ?? null,
+                    'passage' => $q['passage'] ?? ($q['comprehension'] ?? '')
+                ];
             }
 
-            $solutions[] = [
-                'num' => $idx + 1,
-                'q' => $q['q'],
-                'opts' => $q['opts'],
-                'userAns' => $userAns,
-                'correctAns' => $correctAnsLetter,
-                'isCorrect' => $isCorrect,
-                'explanation' => $q['explanation'] ?? '',
-                'topic' => $q['topic'] ?? '',
-                'image' => $q['image'] ?? ($q['img'] ?? ($q['image_url'] ?? '')),
-                'optionImages' => $q['optionImages'] ?? null,
-                'passage' => $q['passage'] ?? ($q['comprehension'] ?? '')
-            ];
+            $elapsedSeconds = min($attempt['durationSeconds'], max(1, intval($syncSub['activeElapsed'] ?? (self::now() - intval($attempt['startTimestamp'])))));
+            $percentage = $totalMarks > 0 ? round(($obtainedMarks / $totalMarks) * 100, 1) : 0;
+            $timeFormatted = floor($elapsedSeconds / 60) . 'm ' . ($elapsedSeconds % 60) . 's';
+
+            $attempts[$attemptIdx]['status'] = 'SUBMITTED';
+            $attempts[$attemptIdx]['score'] = $obtainedMarks;
+            $attempts[$attemptIdx]['totalMarks'] = $totalMarks;
+            $attempts[$attemptIdx]['correct'] = $correctCount;
+            $attempts[$attemptIdx]['incorrect'] = $incorrectCount;
+            $attempts[$attemptIdx]['unanswered'] = $unansweredCount;
+            $attempts[$attemptIdx]['percentage'] = $percentage;
+            $attempts[$attemptIdx]['timeTaken'] = $timeFormatted;
+            $attempts[$attemptIdx]['timeTakenSeconds'] = $elapsedSeconds;
+            $attempts[$attemptIdx]['submissionTime'] = date('Y-m-d H:i:s');
+
+            return ['save' => true, 'result' => [
+                '__commit_ok' => true,
+                'attempt' => $attempts[$attemptIdx],
+                'exam' => $exam,
+                'questions' => $questions,
+                'responses' => $responses,
+                'obtainedMarks' => $obtainedMarks,
+                'totalMarks' => $totalMarks,
+                'correctCount' => $correctCount,
+                'incorrectCount' => $incorrectCount,
+                'unansweredCount' => $unansweredCount,
+                'percentage' => $percentage,
+                'timeFormatted' => $timeFormatted,
+                'elapsedSeconds' => $elapsedSeconds,
+                'solutions' => $solutions
+            ]];
+        });
+
+        if (!empty($lockedSubmit['__lock_error'])) {
+            return ['error' => $lockedSubmit['__lock_error']];
+        }
+        if (empty($lockedSubmit['__commit_ok'])) {
+            return $lockedSubmit;
         }
 
-        $elapsedSeconds = min($attempt['durationSeconds'], max(1, time() - intval($attempt['startTimestamp'])));
-        $percentage = $totalMarks > 0 ? round(($obtainedMarks / $totalMarks) * 100, 1) : 0;
-        $timeFormatted = floor($elapsedSeconds / 60) . 'm ' . ($elapsedSeconds % 60) . 's';
-
-        // Update attempt record
-        $attempts[$attemptIdx]['status'] = 'SUBMITTED';
-        $attempts[$attemptIdx]['score'] = $obtainedMarks;
-        $attempts[$attemptIdx]['totalMarks'] = $totalMarks;
-        $attempts[$attemptIdx]['correct'] = $correctCount;
-        $attempts[$attemptIdx]['incorrect'] = $incorrectCount;
-        $attempts[$attemptIdx]['unanswered'] = $unansweredCount;
-        $attempts[$attemptIdx]['percentage'] = $percentage;
-        $attempts[$attemptIdx]['timeTaken'] = $timeFormatted;
-        $attempts[$attemptIdx]['timeTakenSeconds'] = $elapsedSeconds;
-        $attempts[$attemptIdx]['submissionTime'] = date('Y-m-d H:i:s');
-        file_put_contents(self::$attemptsFile, json_encode($attempts, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+        $attempt = $lockedSubmit['attempt'];
+        $exam = $lockedSubmit['exam'];
+        $questions = $lockedSubmit['questions'];
+        $responses = $lockedSubmit['responses'];
+        $obtainedMarks = $lockedSubmit['obtainedMarks'];
+        $totalMarks = $lockedSubmit['totalMarks'];
+        $correctCount = $lockedSubmit['correctCount'];
+        $incorrectCount = $lockedSubmit['incorrectCount'];
+        $unansweredCount = $lockedSubmit['unansweredCount'];
+        $percentage = $lockedSubmit['percentage'];
+        $timeFormatted = $lockedSubmit['timeFormatted'];
+        $elapsedSeconds = $lockedSubmit['elapsedSeconds'];
+        $solutions = $lockedSubmit['solutions'];
 
         // Save to results.json
         $results = self::getAllResults();
@@ -1536,8 +2362,18 @@ class ExamDB {
     }
 
     public static function getAllAttempts() {
-        $raw = @file_get_contents(self::$attemptsFile);
-        $data = json_decode($raw, true);
+        if (!file_exists(self::$attemptsFile)) return [];
+        $fp = @fopen(self::$attemptsFile, 'rb');
+        if (!$fp) return [];
+        $raw = '';
+        if (@flock($fp, LOCK_SH)) {
+            $raw = stream_get_contents($fp);
+            @flock($fp, LOCK_UN);
+        } else {
+            $raw = @file_get_contents(self::$attemptsFile);
+        }
+        @fclose($fp);
+        $data = is_string($raw) ? json_decode($raw, true) : null;
         return is_array($data) ? $data : [];
     }
 
