@@ -5858,11 +5858,15 @@ async function requestAiStructurePdf(arrayBuffer, options = {}) {
         if (edgeRes && edgeRes.success) {
           data = edgeRes;
         } else {
+          const rawErr = edgeRes && (edgeRes.error || edgeRes.detail || edgeRes.message);
+          const errStr = typeof rawErr === 'string'
+            ? rawErr
+            : (rawErr ? JSON.stringify(rawErr) : 'Cloud MinerU backend is unavailable. Configure MINERU_CLOUD_URL in Supabase secrets or switch to Standard PDF.js + PaddleOCR.');
           return {
             ok: false,
             unavailable: !!(edgeRes && (edgeRes.backendUnavailable || edgeRes.worker_available === false)),
             errorCode: (edgeRes && edgeRes.error_code) || 'CLOUD_AI_ERROR',
-            error: (edgeRes && edgeRes.error) || 'Cloud MinerU backend is unavailable. Configure MINERU_CLOUD_URL in Supabase secrets or switch to Standard PDF.js + PaddleOCR.'
+            error: errStr
           };
         }
       } else {
@@ -5928,7 +5932,8 @@ async function processPdfWithSelectedEngine(buffer, fileName, options = {}) {
     }
     const aiRes = await requestAiStructurePdf(buffer, { ...options, parser, useGemini });
     if (!aiRes.ok) {
-      throw new Error(`${aiRes.error} Switch Extraction Engine back to Standard (PDF.js + PaddleOCR) if needed.`);
+      const msg = typeof aiRes.error === 'string' ? aiRes.error : JSON.stringify(aiRes.error || 'Unknown AI error');
+      throw new Error(`${msg} Switch Extraction Engine back to Standard (PDF.js + PaddleOCR) if needed.`);
     }
     return {
       questions: aiRes.questions,

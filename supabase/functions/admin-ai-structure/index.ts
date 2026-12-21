@@ -73,6 +73,14 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    if (!upstream.ok && !parsed.error) {
+      const detail = parsed.detail;
+      parsed.success = false;
+      parsed.error = typeof detail === 'string'
+        ? detail
+        : (detail ? JSON.stringify(detail) : `Cloud MinerU VPS error (HTTP ${upstream.status}).`);
+    }
+
     return jsonResponse(req, upstream.status, parsed);
   } catch (err) {
     const msg = err instanceof Error && err.name === 'AbortError'
