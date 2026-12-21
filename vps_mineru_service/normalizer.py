@@ -106,6 +106,10 @@ def _split_inline_options(block_text: str) -> tuple[str, List[str]]:
             value = text[match.end():finish].strip()
             value = re.sub(r"(?:\\quad|\\qquad)\s*$", "", value).strip()
             value = value.rstrip(" \t,;")
+            value = re.sub(r"\$\s+\$$", "$", value).strip()
+            # If marker was inside '$1 ) ...$', balance odd trailing '$'
+            if value.count("$") % 2 == 1 and value.endswith("$") and not value.startswith("$"):
+                value = "$" + value
             if value:
                 options.append(value)
 
@@ -133,6 +137,12 @@ def _split_inline_options(block_text: str) -> tuple[str, List[str]]:
                 return text[:tail4[0].start()].strip(), opts4
 
     # Fallback B: Single display-math block with unlabelled first option followed by 2), 3), 4) (e.g., Q56).
+    def _wrap_math_if_needed(expr: str) -> str:
+        s = expr.strip()
+        if s and "$" not in s and re.search(r"\\[A-Za-z]+|[\^_]", s):
+            return f"${s}$"
+        return s
+
     for block in blocks_4:
         content = block.group(1)
         labels = list(re.finditer(r"(?<!\w)([2-4])\s*[.)]\s*(?=\S)", content))
@@ -141,12 +151,12 @@ def _split_inline_options(block_text: str) -> tuple[str, List[str]]:
         first = re.sub(r"(?:\\quad|\\qquad)\s*$", "", content[:labels[0].start()].strip()).strip()
         if not first:
             continue
-        opts_b = [first]
+        opts_b = [_wrap_math_if_needed(first)]
         for idx, lbl in enumerate(labels[:3]):
             end_pos = labels[idx + 1].start() if idx < 2 else len(content)
             val = re.sub(r"(?:\\quad|\\qquad)\s*$", "", content[lbl.end():end_pos].strip()).strip()
             if val:
-                opts_b.append(val)
+                opts_b.append(_wrap_math_if_needed(val))
         if len(opts_b) == 4:
             return text[:block.start()].strip(), opts_b
 
