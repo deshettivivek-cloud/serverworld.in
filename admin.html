@@ -5835,57 +5835,93 @@ async function requestAiStructurePdf(arrayBuffer, options = {}) {
     return { ok: false, unavailable: true, error: 'Fetch API unavailable.' };
   }
   try {
-    const csrf = typeof swGetCsrfToken === 'function' ? await swGetCsrfToken() : '';
-    const headers = { 'Content-Type': 'application/json' };
-    if (csrf) headers['X-CSRF-Token'] = csrf;
-    const resp = await fetcher(options.aiEndpoint || 'admin.php?api=1', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers,
-      body: JSON.stringify(payload)
-    });
-    const ct = (resp.headers && resp.headers.get && (resp.headers.get('content-type') || '').toLowerCase()) || '';
+    const hasSupabaseAdmin = typeof swInvokeEdge === 'function' && typeof SW_ADMIN_TOKEN_KEY !== 'undefined' && typeof swGetSessionToken === 'function' && !!swGetSessionToken(SW_ADMIN_TOKEN_KEY);
+    const isCloudStaticHost = hasSupabaseAdmin && !options.aiEndpoint && typeof window !== 'undefined' && window.location && !/^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname) && !window.location.pathname.toLowerCase().endsWith('.php');
+
     let data = null;
-    if (!ct.includes('application/json')) {
-      if (typeof swInvokeEdge === 'function' && typeof SW_ADMIN_TOKEN_KEY !== 'undefined' && typeof swGetSessionToken === 'function' && swGetSessionToken(SW_ADMIN_TOKEN_KEY)) {
-        const edgeRes = await swInvokeEdge('admin-ai-structure', {
-          pdf_base64: pdfBase64,
-          parser: payload.parser,
-          pages: payload.pages,
-          use_gemini: payload.use_gemini,
-          model: payload.model
-        }, SW_ADMIN_TOKEN_KEY);
-        if (edgeRes && edgeRes.success) {
-          data = edgeRes;
-        } else {
-          const rawErr = edgeRes && (edgeRes.error || edgeRes.detail || edgeRes.message);
-          const errStr = typeof rawErr === 'string'
-            ? rawErr
-            : (rawErr ? JSON.stringify(rawErr) : 'Cloud MinerU backend is unavailable. Configure MINERU_CLOUD_URL in Supabase secrets or switch to Standard PDF.js + PaddleOCR.');
-          return {
-            ok: false,
-            unavailable: !!(edgeRes && (edgeRes.backendUnavailable || edgeRes.worker_available === false)),
-            errorCode: (edgeRes && edgeRes.error_code) || 'CLOUD_AI_ERROR',
-            error: errStr
-          };
-        }
+    let usedCloudEdge = false;
+
+    if (isCloudStaticHost) {
+      usedCloudEdge = true;
+      const edgeRes = await swInvokeEdge('admin-ai-structure', {
+        pdf_base64: pdfBase64,
+        parser: payload.parser,
+        pages: payload.pages,
+        use_gemini: payload.use_gemini,
+        model: payload.model
+      }, SW_ADMIN_TOKEN_KEY);
+      if (edgeRes && edgeRes.success) {
+        data = edgeRes;
       } else {
+        const rawErr = edgeRes && (edgeRes.error || edgeRes.detail || edgeRes.message);
+        const errStr = typeof rawErr === 'string'
+          ? rawErr
+          : (rawErr ? JSON.stringify(rawErr) : 'Cloud MinerU backend is unavailable. Configure MINERU_CLOUD_URL in Supabase secrets or switch to Standard PDF.js + PaddleOCR.');
         return {
           ok: false,
-          unavailable: true,
-          error: 'Local AI backend is unavailable on this host (Vercel/static hosting does not run local Python/Docling). Log in with Supabase Admin or switch Extraction Engine back to Standard (PDF.js + PaddleOCR).'
+          unavailable: !!(edgeRes && (edgeRes.backendUnavailable || edgeRes.worker_available === false)),
+          errorCode: (edgeRes && edgeRes.error_code) || 'CLOUD_AI_ERROR',
+          error: errStr
         };
       }
     } else {
-      data = await resp.json();
-    }
-    if (!data || (!ct.includes('application/json') ? !data.success : (!resp.ok || !data.success))) {
-      return {
-        ok: false,
-        unavailable: resp.status === 503 || !!(data && data.worker_available === false),
-        errorCode: (data && data.error_code) || 'AI_ERROR',
-        error: (data && data.error) || `AI structuring failed (HTTP ${resp.status}).`
-      };
+      const csrf = typeof swGetCsrfToken === 'function' ? await swGetCsrfToken() : '';
+      const headers = { 'Content-Type': 'application/json' };
+      if (csrf) headers['X-CSRF-Token'] = csrf;
+      const resp = await fetcher(options.aiEndpoint || 'admin.php?api=1', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+        body: JSON.stringify(payload)
+      });
+      const ct = (resp.headers && resp.headers.get && (resp.headers.get('content-type') || '').toLowerCase()) || '';
+      let parsedLocal = null;
+      if (ct.includes('application/json')) {
+        parsedLocal = await resp.json().catch(() => null);
+      }
+      const isVercelOrStaticReject = !ct.includes('application/json') || (resp.status >= 400 && (!parsedLocal || typeof parsedLocal.success !== 'boolean'));
+      if (isVercelOrStaticReject) {
+        if (hasSupabaseAdmin) {
+          usedCloudEdge = true;
+          const edgeRes = await swInvokeEdge('admin-ai-structure', {
+            pdf_base64: pdfBase64,
+            parser: payload.parser,
+            pages: payload.pages,
+            use_gemini: payload.use_gemini,
+            model: payload.model
+          }, SW_ADMIN_TOKEN_KEY);
+          if (edgeRes && edgeRes.success) {
+            data = edgeRes;
+          } else {
+            const rawErr = edgeRes && (edgeRes.error || edgeRes.detail || edgeRes.message);
+            const errStr = typeof rawErr === 'string'
+              ? rawErr
+              : (rawErr ? JSON.stringify(rawErr) : 'Cloud MinerU backend is unavailable. Configure MINERU_CLOUD_URL in Supabase secrets or switch to Standard PDF.js + PaddleOCR.');
+            return {
+              ok: false,
+              unavailable: !!(edgeRes && (edgeRes.backendUnavailable || edgeRes.worker_available === false)),
+              errorCode: (edgeRes && edgeRes.error_code) || 'CLOUD_AI_ERROR',
+              error: errStr
+            };
+          }
+        } else {
+          return {
+            ok: false,
+            unavailable: true,
+            error: 'Local AI backend is unavailable on this host (Vercel/static hosting does not run local Python/Docling). Log in with Supabase Admin or switch Extraction Engine back to Standard (PDF.js + PaddleOCR).'
+          };
+        }
+      } else {
+        data = parsedLocal;
+      }
+      if (!usedCloudEdge && (!data || !resp.ok || !data.success)) {
+        return {
+          ok: false,
+          unavailable: resp.status === 503 || !!(data && data.worker_available === false),
+          errorCode: (data && data.error_code) || 'AI_ERROR',
+          error: (data && data.error) || `AI structuring failed (HTTP ${resp.status}).`
+        };
+      }
     }
     const mapped = (Array.isArray(data.questions) ? data.questions : []).map((q, i) => mapAiQuestionToServerWorld(q, i));
     const extractedImages = [];
