@@ -5845,15 +5845,37 @@ async function requestAiStructurePdf(arrayBuffer, options = {}) {
       body: JSON.stringify(payload)
     });
     const ct = (resp.headers && resp.headers.get && (resp.headers.get('content-type') || '').toLowerCase()) || '';
+    let data = null;
     if (!ct.includes('application/json')) {
-      return {
-        ok: false,
-        unavailable: true,
-        error: 'Local AI backend is unavailable on this host (Vercel/static hosting does not run local Python/Docling). Uncheck AI Assist to use standard PDF.js extraction.'
-      };
+      if (typeof swInvokeEdge === 'function' && typeof SW_ADMIN_TOKEN_KEY !== 'undefined' && typeof swGetSessionToken === 'function' && swGetSessionToken(SW_ADMIN_TOKEN_KEY)) {
+        const edgeRes = await swInvokeEdge('admin-ai-structure', {
+          pdf_base64: pdfBase64,
+          parser: payload.parser,
+          pages: payload.pages,
+          use_gemini: payload.use_gemini,
+          model: payload.model
+        }, SW_ADMIN_TOKEN_KEY);
+        if (edgeRes && edgeRes.success) {
+          data = edgeRes;
+        } else {
+          return {
+            ok: false,
+            unavailable: !!(edgeRes && (edgeRes.backendUnavailable || edgeRes.worker_available === false)),
+            errorCode: (edgeRes && edgeRes.error_code) || 'CLOUD_AI_ERROR',
+            error: (edgeRes && edgeRes.error) || 'Cloud MinerU backend is unavailable. Configure MINERU_CLOUD_URL in Supabase secrets or switch to Standard PDF.js + PaddleOCR.'
+          };
+        }
+      } else {
+        return {
+          ok: false,
+          unavailable: true,
+          error: 'Local AI backend is unavailable on this host (Vercel/static hosting does not run local Python/Docling). Log in with Supabase Admin or switch Extraction Engine back to Standard (PDF.js + PaddleOCR).'
+        };
+      }
+    } else {
+      data = await resp.json();
     }
-    const data = await resp.json();
-    if (!resp.ok || !data || !data.success) {
+    if (!data || (!ct.includes('application/json') ? !data.success : (!resp.ok || !data.success))) {
       return {
         ok: false,
         unavailable: resp.status === 503 || !!(data && data.worker_available === false),
