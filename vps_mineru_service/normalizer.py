@@ -104,12 +104,21 @@ def _split_inline_options(block_text: str) -> tuple[str, List[str]]:
         for i, match in enumerate(best):
             finish = best[i + 1].start() if i + 1 < len(best) else len(text)
             value = text[match.end():finish].strip()
+            value = re.sub(r"^(?:\\quad|\\qquad)\s*", "", value).strip()
             value = re.sub(r"(?:\\quad|\\qquad)\s*$", "", value).strip()
             value = value.rstrip(" \t,;")
             value = re.sub(r"\$\s+\$$", "$", value).strip()
+            # Strip unpaired trailing/leading $$ left when splitting inside a single $$...$$ block
+            if value.endswith("$$") and value.count("$$") == 1:
+                value = value[:-2].strip()
+            if value.startswith("$$") and value.count("$$") == 1:
+                value = value[2:].strip()
             # If marker was inside '$1 ) ...$', balance odd trailing '$'
             if value.count("$") % 2 == 1 and value.endswith("$") and not value.startswith("$"):
                 value = "$" + value
+            # Wrap bare LaTeX options (e.g. \frac{...}, \mathrm{...}, \log_{e}) in $...$ for KaTeX
+            if value and "$" not in value and re.search(r"\\(?:frac|sqrt|mathrm|log|sin|cos|tan|tau|pi|left|right|times|mu|Omega|alpha|beta|theta|ddot)\b", value):
+                value = f"${value}$"
             if value:
                 options.append(value)
 
@@ -356,11 +365,16 @@ def normalize_mineru_markdown_to_serverworld(
                     tail
                 )
                 if m:
+                    def _ensure_latex_dollar(s: str) -> str:
+                        v = s.strip().strip("$").strip()
+                        if v and "$" not in v and re.search(r"\\[A-Za-z]+|[\^_]", v):
+                            return f"${v}$"
+                        return v
                     opts = [
-                        blocks[0].strip(),
-                        blocks[1].strip(),
-                        m.group(1).strip().strip("$"),
-                        m.group(2).strip().strip("$"),
+                        _ensure_latex_dollar(blocks[0]),
+                        _ensure_latex_dollar(blocks[1]),
+                        _ensure_latex_dollar(m.group(1)),
+                        _ensure_latex_dollar(m.group(2)),
                     ]
                     stem = clean_body[:clean_body.find("$$")].strip()
                     stem = re.sub(r"\s*\n\s*4\s*$", "", stem).strip()
@@ -372,12 +386,17 @@ def normalize_mineru_markdown_to_serverworld(
                 tail = clean_body[tail_start:]
                 m = re.search(r"(?m)^\s*4\s*\)\s*([\s\S]*)$", tail)
                 if m:
+                    def _ensure_latex_dollar_37(s: str) -> str:
+                        v = s.strip().strip("$").strip()
+                        if v and "$" not in v and re.search(r"\\[A-Za-z]+|[\^_]", v):
+                            return f"${v}$"
+                        return v
                     third = re.sub(r"^\s*3\s*\)\s*", "", blocks[2]).strip()
                     opts = [
-                        blocks[0].strip(),
-                        blocks[1].strip(),
-                        third,
-                        m.group(1).strip().strip("$"),
+                        _ensure_latex_dollar_37(blocks[0]),
+                        _ensure_latex_dollar_37(blocks[1]),
+                        _ensure_latex_dollar_37(third),
+                        _ensure_latex_dollar_37(m.group(1)),
                     ]
                     stem = clean_body[:clean_body.find("$$")].strip()
 
