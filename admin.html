@@ -822,6 +822,7 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
       </div>
       <label style="font-size:12px;font-weight:600">Question Text (Supports LaTeX <code>$...$</code> / <code>$$\ce{...}$$</code> — optional if image attached)</label>
       <textarea id="eqText" rows="3" oninput="updateEqLivePreview()"></textarea>
+      <details id="eqRawStem" hidden><summary>Unmapped PDF glyphs — verify against the original crop</summary><pre style="white-space:pre-wrap" id="eqRawStemText"></pre></details>
       <div id="eqBlankAnsBox" style="display:none;margin:6px 0;padding:8px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:6px">
         <label style="font-size:12px;font-weight:700;color:#0369a1">Expected Word / Text Answer(s) (comma-separated variants)</label>
         <input id="eqCorrectText" placeholder="e.g., Newton or Newton, Sir Isaac Newton">
@@ -2105,7 +2106,7 @@ async function handleCreateExam(e){
 
   const pubCheck = validateExamForPublication(parsedQuestions, window.lastPageTelemetry || []);
   if (!pubCheck.canPublish && !window.__swBypassPublishGuard) {
-    alert(`Assessment saved as DRAFT (not published to students).\n\n${pubCheck.criticalIssues.length} CRITICAL extraction issue(s) need review:\n${pubCheck.criticalIssues.slice(0, 12).join(', ')}\n\nOpening Question Manager so you can review and fix them before publishing LIVE.`);
+    alert(`Assessment saved as DRAFT (not published to students).\n\n${pubCheck.criticalIssues.length} CRITICAL issue(s)${pubCheck.criticalIssues.length ? ': ' + pubCheck.criticalIssues.slice(0, 12).join(', ') : ''}\n${pubCheck.reviewPending.length} question(s) not yet marked Verified\n\nOpening Question Manager so you can review and fix them before publishing LIVE.`);
   }
 
   const newExam = {
@@ -5223,8 +5224,13 @@ function evaluateQuestionUncertainty(q, context) {
     }
   };
 
+  if (q.rawStemText && /[\uE000-\uF8FF\uFFFD]/.test(q.rawStemText)) {
+    addSig('unmapped_pua_glyph', 'CRITICAL', 'Unmapped source glyphs. Verify the PDF crop.', 'stem');
+  }
   if (!(q && (q.visualFallbackStem || (Array.isArray(q.visualFallbackBlocks) && q.visualFallbackBlocks.length)))) {
     checkKatexAndMath(stem, 'stem');
+  } else if (!q.rawStemText && /[\uE000-\uF8FF\uFFFD]/.test(stem)) {
+    addSig('unmapped_pua_glyph', 'CRITICAL', 'Unmapped PDF glyphs in original stem', 'stem');
   }
   opts.forEach((o, idx) => {
     const hasOptImg = Array.isArray(q && q.optionImages) && !!q.optionImages[idx];
@@ -5233,7 +5239,7 @@ function evaluateQuestionUncertainty(q, context) {
 
   // 7. Missing question text
   const isDummyFallback = /^Question\s+\d+\s*:\s*Refer to the examination diagram/i.test(stem);
-  if (!stem || /^Question\s+\d+\s*:?\s*$/i.test(stem)) {
+  if ((!stem || /^Question\s+\d+\s*:?\s*$/i.test(stem)) && !q.visualFallbackStem && !q.image) {
     addSig('missing_question_text', 'CRITICAL', 'Missing question statement text', 'stem');
   } else if (isDummyFallback) {
     addSig('scanned_page_fallback', 'WARNING', 'Question uses full-page scanned image fallback', 'stem');
@@ -5307,13 +5313,25 @@ function evaluateQuestionUncertainty(q, context) {
     addSig('missing_referenced_diagram', 'CRITICAL', 'Stem references a figure/diagram that was not extracted', 'diagram');
   }
 
+  if (q && q.flags && Array.isArray(q.flags.review) && q.flags.review.length > 0) {
+    q.flags.review.forEach(f => {
+      addSig(String(f || 'REVIEW_FLAG').toUpperCase(), 'WARNING', `Extraction review flag: ${String(f)}`, 'question');
+    });
+  }
+
+  // Keep original parser findings separate from recomputed UI checks.
+  for (const source of q.sourceCriticalSignals || []) {
+    if (!signals.some(s => s.code === source.code && s.target === source.target)) {
+      signals.push({...source});
+    }
+  }
   const hasCritical = signals.some(s => s.severity === 'CRITICAL');
   const hasWarning = signals.some(s => s.severity === 'WARNING');
   const level = hasCritical ? 'CRITICAL' : (hasWarning ? 'WARNING' : (signals.length ? 'INFO' : 'NONE'));
   const report = {
     questionNumber: q.num,
     level,
-    needsVisualFallback: hasCritical,
+    needsVisualFallback: hasCritical || !!q.visualFallbackStem,
     signals
   };
   q.uncertainty = report;
@@ -5377,6 +5395,7 @@ function evaluateExtractionUncertainty(questions, pageTelemetry = []) {
 function validateExamForPublication(questions, pageTelemetry = []) {
   const report = evaluateExtractionUncertainty(questions, pageTelemetry);
   const criticalIssues = [];
+  const reviewPending = [];
   (questions || []).forEach(q => {
     const qNo = q.num || '?';
     const unc = q.uncertainty || { level: 'NONE', signals: [] };
@@ -5385,12 +5404,13 @@ function validateExamForPublication(questions, pageTelemetry = []) {
       q.review_status = 'needs_review';
       criticalIssues.push(`Q${qNo} (${critMsgs[0]})`);
     } else if (q.review_status === 'needs_review') {
-      criticalIssues.push(`Q${qNo} (flagged for review)`);
+      reviewPending.push(`Q${qNo}`);
     }
   });
   return {
-    canPublish: criticalIssues.length === 0,
+    canPublish: criticalIssues.length === 0 && reviewPending.length === 0,
     criticalIssues,
+    reviewPending,
     report
   };
 }
@@ -5399,7 +5419,7 @@ function generateExtractionDiagnosticReport(questions, pageTelemetry = []) {
   const uncSummary = evaluateExtractionUncertainty(questions, pageTelemetry);
   return (questions || []).map((q, idx) => {
     const opts = q.opts || [];
-    const hasStem = !!(q.q && q.q.trim().length > 0);
+    const hasStem = !!(q.image || q.visualFallbackStem || (q.q && q.q.trim()));
     const has4Opts = opts.length >= 4 || (Array.isArray(q.optionImages) && q.optionImages.length === 4);
     const missing = [];
     if (!hasStem) missing.push('question_statement');
@@ -5410,13 +5430,16 @@ function generateExtractionDiagnosticReport(questions, pageTelemetry = []) {
     ];
     if (katexErrors.length > 0) q.review_status = 'needs_review';
     const diagCount = (q.image ? 1 : 0) + (Array.isArray(q.optionImages) ? q.optionImages.filter(Boolean).length : 0);
-    const mode = q.optionImages ? 'TEXT+OPTION_IMAGES' : (q.image ? 'TEXT+INLINE_DIAGRAM' : (q.mathStatus === 'LATEX_KATEX' ? 'NATIVE_TEXT+KATEX' : 'NATIVE_TEXT'));
+    const mode = (q.visualFallbackStem ? 'STEM_CROP' : q.image ? 'TEXT+INLINE_DIAGRAM'
+      : ['LATEX_KATEX', 'katex'].includes(q.mathStatus) ? 'NATIVE_TEXT+KATEX' : 'NATIVE_TEXT')
+      + (q.optionImages?.some(Boolean) ? '+OPTION_IMAGES' : '');
     const unc = (uncSummary.perQuestion && uncSummary.perQuestion[idx]) || q.uncertainty || { level: 'NONE', needsVisualFallback: false, signals: [] };
     return {
       questionNumber: q.num,
       subject: q.topic || 'General',
       sourcePages: (q.sourcePages || []).join(',') || '-',
       questionText: q.q || '',
+      rawStemText: q.rawStemText || '',
       option1: opts[0] || '',
       option2: opts[1] || '',
       option3: opts[2] || '',
@@ -5474,7 +5497,7 @@ function buildStructuredQuestion(q) {
   if (q.tableBlock) {
     blocks.push(q.tableBlock);
   }
-  if (q.image) {
+  if (q.image && q.image !== q.visualFallbackStem) {
     blocks.push({ type: 'IMAGE', ref: 'image' });
   }
   if (q.svg) {
@@ -5616,7 +5639,8 @@ function attachImagesToQuestions(questions, images) {
 function formatQuestionsAsPipeText(qs) {
   return qs.map(q => {
     const opts = q.opts || [];
-    return `${q.q || ''}|${opts[0] || ''}|${opts[1] || ''}|${opts[2] || ''}|${opts[3] || ''}|${q.ans || 0}|${q.marks || 1}|${q.explanation || ''}`;
+    const stem = q.q || (q.visualFallbackStem ? 'Q' + q.num + ' [PDF stem crop]' : '');
+    return `${stem}|${opts[0] || ''}|${opts[1] || ''}|${opts[2] || ''}|${opts[3] || ''}|${q.ans || 0}|${q.marks || 1}|${q.explanation || ''}`;
   }).join('\n');
 }
 
@@ -5638,7 +5662,7 @@ function renderExtractedImagesPreview(images, barEl, questions, context = 'ce') 
 
   let html = `
     <div style="width:100%;font-size:12px;font-weight:800;color:#0369a1;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px">
-      <span>📷 Extracted Diagrams (${(images || []).length} inline diagrams isolated from PDF)</span>
+      <span>📷 PDF images (${(images || []).length} stem, option and diagram crops)</span>
       <span style="display:flex;gap:6px;align-items:center">
         ${hasDiag ? `<button type="button" class="btn" style="padding:3px 8px;font-size:11px;background:#fff;border:1px solid #93c5fd;color:#1d4ed8" onclick="downloadDiagnosticReport('json')">📊 Diagnostic JSON</button>
         <button type="button" class="btn" style="padding:3px 8px;font-size:11px;background:#fff;border:1px solid #93c5fd;color:#1d4ed8" onclick="downloadDiagnosticReport('csv')">📊 Diagnostic CSV</button>` : ''}
@@ -5660,7 +5684,7 @@ function renderExtractedImagesPreview(images, barEl, questions, context = 'ce') 
             <option value="-1" ${!linkedQ ? 'selected' : ''}>— Unassigned —</option>
             ${(questions || []).map((q, qIdx) => `
               <option value="${qIdx}" ${(q.image === imgUrl || (Array.isArray(q.optionImages) && q.optionImages.includes(imgUrl))) ? 'selected' : ''}>
-                Q${q.num || (qIdx + 1)}: ${(q.q || '').slice(0, 22)}...
+                Q${q.num || (qIdx + 1)}: ${q.visualFallbackStem ? 'PDF stem crop' : escapeHtml((q.q || '').slice(0, 22))}
               </option>
             `).join('')}
           </select>
@@ -5709,7 +5733,8 @@ function reassignExtractedImage(context, imgIdx, targetQIdx) {
 
 // 4. File Pickers for Card 1, Card 2, and Modal
 function mapAiQuestionToServerWorld(aiQ, idx) {
-  const rawOpts = Array.isArray(aiQ && aiQ.opts) ? aiQ.opts.map(o => String(o || '').trim()).filter(Boolean) : [];
+  const rawOpts = Array.isArray(aiQ && aiQ.opts) ? aiQ.opts.map((o, i) =>
+    String(o || '').trim() || (aiQ.optionImages?.[i] ? 'Option ' + (i + 1) : '')) : [];
   let qText = String((aiQ && aiQ.q) || '').trim();
   const subQs = Array.isArray(aiQ && aiQ.sub_questions) ? aiQ.sub_questions : [];
   if (subQs.length > 0) {
@@ -5751,6 +5776,7 @@ function mapAiQuestionToServerWorld(aiQ, idx) {
     mathStatus: (aiQ && aiQ.mathStatus) || (/\$\$[\s\S]+?\$\$|\$[^$]+?\$|\\ce\{/.test(qText) || rawOpts.some(o => /\$\$[\s\S]+?\$\$|\$[^$]+?\$|\\ce\{/.test(o)) ? 'LATEX_KATEX' : 'PLAIN_TEXT'),
     review_status: 'needs_review',
     aiAssisted: true,
+    sourceCriticalSignals: existingSignals.filter(s => s.severity === 'CRITICAL'),
     sub_questions: subQs,
     uncertainty: {
       questionNumber: qNum,
@@ -5762,14 +5788,38 @@ function mapAiQuestionToServerWorld(aiQ, idx) {
   if (aiQ && typeof aiQ.image === 'string' && aiQ.image.trim()) {
     qObj.image = aiQ.image.trim();
   }
+  if (aiQ && typeof aiQ.visualFallbackStem === 'string' && aiQ.visualFallbackStem.trim()) {
+    qObj.visualFallbackStem = aiQ.visualFallbackStem.trim();
+  }
+  const crop = aiQ.stem_image || qObj.visualFallbackStem;
+  if (crop) {
+    qObj.image = qObj.image || crop;
+    qObj.visualFallbackStem = crop;
+    if (/[\uE000-\uF8FF\uFFFD]/.test(qObj.q)) {
+      qObj.rawStemText = qObj.q;
+      qObj.q = '';
+    }
+  }
+  if (aiQ.rawStemText) qObj.rawStemText = aiQ.rawStemText;
+  if (Array.isArray(aiQ && aiQ.visualFallbackBlocks) && aiQ.visualFallbackBlocks.length) {
+    qObj.visualFallbackBlocks = aiQ.visualFallbackBlocks;
+  }
   if (aiQ && Array.isArray(aiQ.optionImages) && aiQ.optionImages.some(Boolean)) {
     qObj.optionImages = aiQ.optionImages.map(o => (typeof o === 'string' ? o.trim() : ''));
+  }
+  if (aiQ && aiQ.flags && typeof aiQ.flags === 'object') {
+    qObj.flags = {
+      info: Array.isArray(aiQ.flags.info) ? aiQ.flags.info.slice() : [],
+      review: Array.isArray(aiQ.flags.review) ? aiQ.flags.review.slice() : [],
+    };
   }
   if (aiQ && typeof aiQ.tableBlock === 'string' && aiQ.tableBlock.trim()) {
     qObj.tableBlock = aiQ.tableBlock;
   }
 
-  if (Array.isArray(aiQ && aiQ.content_blocks) && aiQ.content_blocks.length) {
+  if (crop && qObj.rawStemText) {
+    buildStructuredQuestion(qObj);
+  } else if (Array.isArray(aiQ && aiQ.content_blocks) && aiQ.content_blocks.length) {
     qObj.content_blocks = aiQ.content_blocks;
   } else if (typeof buildStructuredQuestion === 'function') {
     buildStructuredQuestion(qObj);
@@ -5927,7 +5977,7 @@ async function requestAiStructurePdf(arrayBuffer, options = {}) {
     const extractedImages = [];
     mapped.forEach(q => {
       if (q.image && q.image.startsWith('data:')) {
-        extractedImages.push({ dataUrl: q.image, label: `Q${q.num} diagram`, page: (q.sourcePages && q.sourcePages[0]) || 1 });
+        extractedImages.push({ dataUrl: q.image, label: 'Q' + q.num + (q.visualFallbackStem ? ' stem crop' : ' diagram'), page: (q.sourcePages && q.sourcePages[0]) || 1 });
       }
       if (Array.isArray(q.optionImages)) {
         q.optionImages.forEach((oi, oiIdx) => {
@@ -5971,6 +6021,8 @@ async function processPdfWithSelectedEngine(buffer, fileName, options = {}) {
       const msg = typeof aiRes.error === 'string' ? aiRes.error : JSON.stringify(aiRes.error || 'Unknown AI error');
       throw new Error(`${msg} Switch Extraction Engine back to Standard (PDF.js + PaddleOCR) if needed.`);
     }
+    // PDF.js telemetry belongs to the previous file, not this parser run.
+    window.lastPageTelemetry = [];
     return {
       questions: aiRes.questions,
       images: aiRes.images || [],
@@ -5989,6 +6041,7 @@ async function processPdfWithSelectedEngine(buffer, fileName, options = {}) {
 
 function formatAiEngineStatusNote(aiSummary) {
   if (!aiSummary) return '';
+  if (aiSummary.parser === 'geometry') return ' (PDF geometry — marked Needs Review)';
   if (aiSummary.parser === 'mineru') {
     const pm = aiSummary.parserMeta || {};
     const parts = [`MinerU: pages ${pm.pages_parsed || 'all'}`];
@@ -5997,11 +6050,11 @@ function formatAiEngineStatusNote(aiSummary) {
     if (Array.isArray(pm.unresolved_images) && pm.unresolved_images.length) {
       parts.push(`${pm.unresolved_images.length} unresolved image(s)`);
     }
-    if (aiSummary.model) parts.push(`Gemini: ${aiSummary.model}`);
+    if (aiSummary.model) parts.push(`Reported model: ${aiSummary.model}`);
     parts.push('marked Needs Review');
     return ` (${parts.join('; ')})`;
   }
-  return ` (AI Assist: ${aiSummary.model || 'gemini-2.5-flash'} — marked Needs Review)`;
+  return ' (' + (aiSummary.parser || 'PDF extraction') + (aiSummary.model ? ' · ' + aiSummary.model : '') + ' — marked Needs Review)';
 }
 
 async function handleCeFilePick(input) {
@@ -6034,7 +6087,7 @@ async function handleCeFilePick(input) {
             : ` (OCR: ${res.ocrSummary.succeededPages.length} scanned page(s))`)
           : '');
       statusEl.style.color = (res.aiSummary || (res.ocrSummary && res.ocrSummary.failedPages.length)) ? '#b45309' : '#15803d';
-      statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} diagram(s) from '${file.name}'${modeNote}.`;
+      statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} image(s) from '${file.name}'${modeNote}.`;
       renderExtractedImagesPreview(res.images, barEl, res.questions, 'ce');
     } else if (ext === 'xlsx' || ext === 'xls') {
       if (typeof XLSX !== 'undefined') {
@@ -6141,7 +6194,7 @@ async function handleQuestionFilePick(input){
               : ` (OCR: ${res.ocrSummary.succeededPages.length} page(s))`)
             : '');
         statusEl.style.color = (res.aiSummary || (res.ocrSummary && res.ocrSummary.failedPages.length)) ? '#b45309' : '#15803d';
-        statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} diagram(s) from '${file.name}'${modeNote}.`;
+        statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} image(s) from '${file.name}'${modeNote}.`;
       }
       renderExtractedImagesPreview(res.images, barEl, res.questions, 'import');
     } else if (ext === 'xlsx' || ext === 'xls') {
@@ -6201,7 +6254,7 @@ function handleImportQuestionsDirect(e){
   const pubCheck = validateExamForPublication(qs, window.lastPageTelemetry || []);
   if (!pubCheck.canPublish && !window.__swBypassPublishGuard) {
     ex.status = 'DRAFT';
-    alert(`Imported questions saved as DRAFT (not published LIVE to students).\n\n${pubCheck.criticalIssues.length} CRITICAL extraction issue(s) need review:\n${pubCheck.criticalIssues.slice(0, 12).join(', ')}\n\nOpening Question Manager so you can review and fix them before publishing LIVE.`);
+    alert(`Imported questions saved as DRAFT (not published LIVE to students).\n\n${pubCheck.criticalIssues.length} CRITICAL issue(s)${pubCheck.criticalIssues.length ? ': ' + pubCheck.criticalIssues.slice(0, 12).join(', ') : ''}\n${pubCheck.reviewPending.length} question(s) not yet marked Verified\n\nOpening Question Manager so you can review and fix them before publishing LIVE.`);
   }
 
   if(!ex.questions) ex.questions = [];
@@ -6277,7 +6330,7 @@ async function handleModalFilePick(input){
               : ` (OCR: ${res.ocrSummary.succeededPages.length} page(s))`)
             : '');
         statusEl.style.color = (res.aiSummary || (res.ocrSummary && res.ocrSummary.failedPages.length)) ? '#b45309' : '#15803d';
-        statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} diagram(s) from '${file.name}'${modeNote}.`;
+        statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} image(s) from '${file.name}'${modeNote}.`;
       }
       renderExtractedImagesPreview(res.images, barEl, res.questions, 'modal');
     } else if (ext === 'xlsx' || ext === 'xls') {
@@ -6337,7 +6390,7 @@ function handleImportQuestionsFromModal(e){
   const pubCheck = validateExamForPublication(qs, window.lastPageTelemetry || []);
   if (!pubCheck.canPublish && !window.__swBypassPublishGuard) {
     ex.status = 'DRAFT';
-    alert(`Imported questions saved as DRAFT (not published LIVE to students).\n\n${pubCheck.criticalIssues.length} CRITICAL extraction issue(s) need review:\n${pubCheck.criticalIssues.slice(0, 12).join(', ')}\n\nOpening Question Manager so you can review and fix them before publishing LIVE.`);
+    alert(`Imported questions saved as DRAFT (not published LIVE to students).\n\n${pubCheck.criticalIssues.length} CRITICAL issue(s)${pubCheck.criticalIssues.length ? ': ' + pubCheck.criticalIssues.slice(0, 12).join(', ') : ''}\n${pubCheck.reviewPending.length} question(s) not yet marked Verified\n\nOpening Question Manager so you can review and fix them before publishing LIVE.`);
   }
 
   if(!ex.questions) ex.questions = [];
@@ -6464,6 +6517,41 @@ function toggleQmFlag(examId, qIdx){
   renderQmQuestionsList(ex);
 }
 
+function verifyNonCriticalQmQuestions(examId){
+  const ex = exams.find(x => parseInt(x.id) === parseInt(examId));
+  if(!ex || !Array.isArray(ex.questions) || ex.questions.length === 0) return;
+  evaluateExtractionUncertainty(ex.questions, window.lastPageTelemetry || []);
+  const eligible = [];
+  const skippedNums = [];
+  ex.questions.forEach((q, idx) => {
+    const unc = q.uncertainty || {};
+    const signals = Array.isArray(unc.signals) ? unc.signals : [];
+    const hasWarnOrCritSignal = signals.some(s => s && (s.severity === 'CRITICAL' || s.severity === 'WARNING')) || signals.length > 0;
+    const isWarningLevel = unc.level === 'WARNING' || unc.level === 'CRITICAL';
+    const hasReviewFlags = !!(q.flags && Array.isArray(q.flags.review) && q.flags.review.length > 0);
+    if(isWarningLevel || hasWarnOrCritSignal || hasReviewFlags){
+      if(q.review_status !== 'verified') skippedNums.push('Q' + (q.num || (idx + 1)));
+      return;
+    }
+    if(q.review_status !== 'verified') eligible.push(q);
+  });
+  if(eligible.length === 0){
+    const skipNote = skippedNums.length ? ` (${skippedNums.length} skipped: ${skippedNums.join(', ')})` : '';
+    return alert('No unverified questions without issues were found.' + skipNote);
+  }
+  const skipMsg = skippedNums.length
+    ? `\n\n${skippedNums.length} question(s) skipped (stay Needs Review): ${skippedNums.join(', ')}`
+    : '\n\n0 question(s) skipped.';
+  if(!confirm(`Mark ${eligible.length} question(s) as Verified?${skipMsg}`)){
+    return;
+  }
+  eligible.forEach(q => { q.review_status = 'verified'; });
+  saveAllState();
+  if(typeof dbSaveExam === 'function') dbSaveExam(ex);
+  renderQmQuestionsList(ex);
+  showFlash(`Marked ${eligible.length} question(s) as Verified.${skippedNums.length ? ' Skipped: ' + skippedNums.join(', ') : ''}`);
+}
+
 function renderQmQuestionsList(ex){
   const list = document.getElementById('qmQuestionsList');
   if(!ex.questions || ex.questions.length === 0){
@@ -6485,6 +6573,7 @@ function renderQmQuestionsList(ex){
       <span><b>Total:</b> ${ex.questions.length} Questions</span>
       <span style="color:${flaggedCount > 0 ? '#d97706' : '#15803d'};font-weight:700">${flaggedCount > 0 ? '⚠️ ' + flaggedCount + ' Flagged for Review' : '✓ All Verified'}</span>
       ${incompleteCount > 0 ? `<span style="color:#dc2626;font-weight:800">❌ ${incompleteCount} Incomplete</span>` : ''}
+      <button type="button" class="btn btn-green" style="padding:4px 10px;font-size:12px;font-weight:700;margin-left:auto" onclick="verifyNonCriticalQmQuestions(${ex.id})">✓ Mark all questions without critical issues as Verified</button>
     </div>
   `;
   const letters = ['A','B','C','D'];
@@ -6503,6 +6592,8 @@ function renderQmQuestionsList(ex){
               <span style="font-weight:800;color:#1565D8">Q${q.num || (idx + 1)}.</span>
               ${q.topic ? `<span style="background:#f1f5f9;color:#475569;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:700;margin-left:4px">${escapeHtml(q.topic)}</span>` : ''}
               ${isFlagged ? '<span style="background:#fef3c7;color:#b45309;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:700;margin-left:4px">⚠️ Needs Review</span>' : ''}
+              ${(q.uncertainty?.signals || []).filter(s => s.severity === 'CRITICAL').map(s =>
+                '<span style="color:#b91c1c"> ' + escapeHtml(s.message || s.code) + '</span>').join('')}
             </div>
             <div style="color:#0f172a">${qRendered}</div>
           </div>
@@ -6747,6 +6838,8 @@ function openEditQModal(examId, qIdx){
     document.getElementById('eqCorrectText').value = q.correct_text || '';
   }
   document.getElementById('eqText').value = q.q || '';
+  document.getElementById('eqRawStem').hidden = !q.rawStemText;
+  document.getElementById('eqRawStemText').textContent = q.rawStemText || '';
   document.getElementById('eqPassage').value = q.passage || '';
   document.getElementById('eqOptA').value = (q.opts && q.opts[0]) || '';
   document.getElementById('eqOptB').value = (q.opts && q.opts[1]) || '';
@@ -6824,6 +6917,7 @@ function handleSaveEditQuestion(e){
 
   const updatedQ = buildStructuredQuestion({
     ...prevQ,
+    visualFallbackStem: prevQ.visualFallbackStem && editedText === prevQ.q ? editedImg : undefined,
     type: (eqType === 'blank') ? 'blank' : (prevQ.type === 'blank' ? 'mcq' : prevQ.type),
     questionType: (eqType === 'blank') ? 'FILL_IN_THE_BLANK' : (prevQt === 'DESCRIPTIVE' ? 'DESCRIPTIVE' : 'MCQ'),
     q: editedText,

@@ -8,18 +8,26 @@ from __future__ import annotations
 
 import base64
 import hmac
+import json
+import logging
 import os
 import re
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, Header, HTTPException
+import pdfplumber
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+import geometry_parser
 import normalizer
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(title="ServerWorld Cloud MinerU Service", version="1.0.0")
 
@@ -27,6 +35,14 @@ MINERU_BIN = os.environ.get("MINERU_BIN", "mineru")
 CLOUD_SECRET = os.environ.get("MINERU_CLOUD_SECRET", "").strip()
 MAX_PDF_BYTES = int(os.environ.get("MAX_PDF_BYTES", str(25 * 1024 * 1024)))
 PARSE_TIMEOUT_SEC = int(os.environ.get("MINERU_TIMEOUT_SEC", "120"))
+MINERU_LOCK_TIMEOUT_SEC = float(os.environ.get("MINERU_LOCK_TIMEOUT_SEC", "30"))
+MINERU_MIN_MEM_AVAILABLE_BYTES = int(3.5 * 1024 * 1024 * 1024)
+MINERU_MEM_RECOVERY_WAIT_SEC = 10.0
+MINERU_STOP_TIMEOUT_SEC = 60
+
+_mineru_lock = threading.Lock()
+_mineru_waiters_lock = threading.Lock()
+_mineru_waiters = 0
 
 IMAGE_LOCATOR_RE = re.compile(r"!\[([^\]]*)\]\((doc:[^)\s]+)\)")
 
@@ -58,6 +74,45 @@ def _run_mineru(args: List[str], timeout: int = 60) -> subprocess.CompletedProce
         errors="replace",
         timeout=timeout,
     )
+
+
+def _read_mem_available_bytes(meminfo_path: Path = Path("/proc/meminfo")) -> Optional[int]:
+    try:
+        text = meminfo_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    m = re.search(r"^MemAvailable:\s*(\d+)\s*kB\b", text, re.MULTILINE)
+    if not m:
+        return None
+    return int(m.group(1)) * 1024
+
+
+def _is_mineru_server_running() -> bool:
+    try:
+        st = _run_mineru([MINERU_BIN, "server", "status"], timeout=15)
+    except Exception:
+        return False
+    out = st.stdout or ""
+    return st.returncode == 0 and "not running" not in out.lower() and "MinerU Server" in out
+
+
+def _stop_mineru_if_idle() -> None:
+    with _mineru_waiters_lock:
+        if _mineru_waiters > 0:
+            return
+    if not _mineru_lock.acquire(blocking=False):
+        return
+    try:
+        with _mineru_waiters_lock:
+            if _mineru_waiters > 0:
+                return
+        res = _run_mineru([MINERU_BIN, "server", "stop"], timeout=MINERU_STOP_TIMEOUT_SEC)
+        if res.returncode != 0:
+            logger.warning("mineru server stop exited with code %s", res.returncode)
+    except Exception as exc:
+        logger.warning("mineru server stop failed: %s", exc)
+    finally:
+        _mineru_lock.release()
 
 
 def _ensure_mineru_server() -> Optional[str]:
@@ -102,7 +157,12 @@ def health() -> Dict[str, Any]:
 
 
 @app.post("/structure")
-def structure_pdf(req: StructureRequest, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+def structure_pdf(
+    req: StructureRequest,
+    background_tasks: BackgroundTasks,
+    authorization: Optional[str] = Header(default=None),
+) -> Any:
+    global _mineru_waiters
     _verify_auth(authorization)
     t0 = time.time()
 
@@ -124,77 +184,309 @@ def structure_pdf(req: StructureRequest, authorization: Optional[str] = Header(d
     if not pdf_bytes.startswith(b"%PDF-"):
         return {"success": False, "error": "Uploaded payload is not a valid PDF."}
 
-    srv_err = _ensure_mineru_server()
-    if srv_err:
-        return {"success": False, "worker_available": False, "error": srv_err}
+    with _mineru_waiters_lock:
+        _mineru_waiters += 1
+    try:
+        acquired = _mineru_lock.acquire(timeout=MINERU_LOCK_TIMEOUT_SEC)
+    finally:
+        with _mineru_waiters_lock:
+            _mineru_waiters -= 1
 
-    pages = (req.pages or "all").strip() or "all"
-    with tempfile.TemporaryDirectory(prefix="sw_vps_mineru_") as tmp:
-        tmp_dir = Path(tmp)
-        pdf_path = tmp_dir / "input.pdf"
-        md_path = tmp_dir / "parsed.md"
-        img_dir = tmp_dir / "images"
-        pdf_path.write_bytes(pdf_bytes)
+    if not acquired:
+        return JSONResponse(
+            status_code=503,
+            content={"success": False, "error": "MinerU is busy, try again"},
+            headers={"Retry-After": str(int(MINERU_LOCK_TIMEOUT_SEC))},
+        )
 
-        used_pages = pages
-        timed_out_full = False
-        try:
-            res = _run_mineru(
-                [MINERU_BIN, "parse", str(pdf_path), "--pages", pages, "--tier", "basic", "--wait", str(PARSE_TIMEOUT_SEC), "--output", str(md_path)],
-                timeout=PARSE_TIMEOUT_SEC + 30,
-            )
-        except subprocess.TimeoutExpired:
-            res = None
-            timed_out_full = True
+    mineru_started = False
+    try:
+        mem_avail = _read_mem_available_bytes()
+        if mem_avail is not None and mem_avail < MINERU_MIN_MEM_AVAILABLE_BYTES:
+            if _is_mineru_server_running():
+                try:
+                    res = _run_mineru([MINERU_BIN, "server", "stop"], timeout=MINERU_STOP_TIMEOUT_SEC)
+                    if res.returncode != 0:
+                        logger.warning("mineru server stop during memory guard exited with code %s", res.returncode)
+                except Exception as exc:
+                    logger.warning("mineru server stop during memory guard failed: %s", exc)
+                deadline = time.monotonic() + MINERU_MEM_RECOVERY_WAIT_SEC
+                while True:
+                    mem_avail = _read_mem_available_bytes()
+                    if mem_avail is None or mem_avail >= MINERU_MIN_MEM_AVAILABLE_BYTES:
+                        break
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(min(0.5, max(0.01, deadline - time.monotonic())))
+            if mem_avail is not None and mem_avail < MINERU_MIN_MEM_AVAILABLE_BYTES:
+                return JSONResponse(
+                    status_code=503,
+                    content={"success": False, "error": "MinerU is busy (low available memory), try again"},
+                    headers={"Retry-After": str(int(MINERU_LOCK_TIMEOUT_SEC))},
+                )
 
-        if (res is None or res.returncode != 0 or not md_path.is_file()) and pages != "1-3":
-            timed_out_full = True
-            used_pages = "1-3"
+        mineru_started = True
+        srv_err = _ensure_mineru_server()
+        if srv_err:
+            return {"success": False, "worker_available": False, "error": srv_err}
+
+        pages = (req.pages or "all").strip() or "all"
+        with tempfile.TemporaryDirectory(prefix="sw_vps_mineru_") as tmp:
+            tmp_dir = Path(tmp)
+            pdf_path = tmp_dir / "input.pdf"
+            md_path = tmp_dir / "parsed.md"
+            img_dir = tmp_dir / "images"
+            pdf_path.write_bytes(pdf_bytes)
+
+            used_pages = pages
+            timed_out_full = False
             try:
                 res = _run_mineru(
-                    [MINERU_BIN, "parse", str(pdf_path), "--pages", "1-3", "--tier", "basic", "--wait", "90", "--output", str(md_path)],
-                    timeout=110,
+                    [MINERU_BIN, "parse", str(pdf_path), "--pages", pages, "--tier", "basic", "--wait", str(PARSE_TIMEOUT_SEC), "--output", str(md_path)],
+                    timeout=PARSE_TIMEOUT_SEC + 30,
                 )
             except subprocess.TimeoutExpired:
                 res = None
+                timed_out_full = True
 
-        if res is None or res.returncode != 0 or not md_path.is_file():
-            err_msg = "MinerU parse timed out" if res is None else (res.stderr or res.stdout or f"exit={res.returncode}").strip()
-            return {"success": False, "error_code": "MINERU_PARSE_ERROR", "error": err_msg[:500]}
+            if (res is None or res.returncode != 0 or not md_path.is_file()) and pages != "1-3":
+                timed_out_full = True
+                used_pages = "1-3"
+                try:
+                    res = _run_mineru(
+                        [MINERU_BIN, "parse", str(pdf_path), "--pages", "1-3", "--tier", "basic", "--wait", "90", "--output", str(md_path)],
+                        timeout=110,
+                    )
+                except subprocess.TimeoutExpired:
+                    res = None
 
-        md_text = md_path.read_text(encoding="utf-8", errors="replace").strip()
-        if not md_text:
-            return {"success": False, "error_code": "EMPTY_DOCUMENT", "error": "MinerU extracted no readable text."}
+            if res is None or res.returncode != 0 or not md_path.is_file():
+                err_msg = "MinerU parse timed out" if res is None else (res.stderr or res.stdout or f"exit={res.returncode}").strip()
+                return {"success": False, "error_code": "MINERU_PARSE_ERROR", "error": err_msg[:500]}
 
-        if os.environ.get("SW_SAVE_DEBUG_MARKDOWN") == "1":
-            debug_dir = Path("/tmp/serverworld-mineru-debug")
-            debug_dir.mkdir(parents=True, exist_ok=True)
-            (debug_dir / "latest.md").write_text(md_text, encoding="utf-8")
+            md_text = md_path.read_text(encoding="utf-8", errors="replace").strip()
+            if not md_text:
+                return {"success": False, "error_code": "EMPTY_DOCUMENT", "error": "MinerU extracted no readable text."}
 
-        img_info = _resolve_images(md_text, img_dir)
-        data_uri_map: Dict[str, str] = {}
-        for loc, fpath in img_info["resolved"].items():
-            try:
-                raw_img = Path(fpath).read_bytes()
-                data_uri_map[loc] = "data:image/png;base64," + base64.b64encode(raw_img).decode("ascii")
-            except OSError:
-                pass
-        questions = normalizer.normalize_mineru_markdown_to_serverworld(
-            md_text,
-            resolved_images=data_uri_map,
-            unresolved_images=img_info["unresolved"],
-        )
+            if os.environ.get("SW_SAVE_DEBUG_MARKDOWN") == "1":
+                debug_dir = Path("/tmp/serverworld-mineru-debug")
+                debug_dir.mkdir(parents=True, exist_ok=True)
+                (debug_dir / "latest.md").write_text(md_text, encoding="utf-8")
+
+            img_info = _resolve_images(md_text, img_dir)
+            data_uri_map: Dict[str, str] = {}
+            for loc, fpath in img_info["resolved"].items():
+                try:
+                    raw_img = Path(fpath).read_bytes()
+                    data_uri_map[loc] = "data:image/png;base64," + base64.b64encode(raw_img).decode("ascii")
+                except OSError:
+                    pass
+            questions = normalizer.normalize_mineru_markdown_to_serverworld(
+                md_text,
+                resolved_images=data_uri_map,
+                unresolved_images=img_info["unresolved"],
+            )
+
+            return {
+                "success": True,
+                "parser": "mineru",
+                "elapsed_ms": int((time.time() - t0) * 1000),
+                "parser_meta": {
+                    "pages_parsed": used_pages,
+                    "timed_out_full": timed_out_full,
+                    "picture_count": img_info["total"],
+                    "resolved_images_count": len(img_info["resolved"]),
+                    "unresolved_images": img_info["unresolved"],
+                },
+                "questions": questions,
+            }
+    finally:
+        _mineru_lock.release()
+        if mineru_started:
+            with _mineru_waiters_lock:
+                no_waiters = _mineru_waiters == 0
+            if no_waiters:
+                background_tasks.add_task(_stop_mineru_if_idle)
+
+
+def _read_png_data_uri(path: Path) -> str:
+    if not path.is_file():
+        return ""
+    return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+
+
+def _pdf_has_text_layer(pdf_path: Path) -> bool:
+    with pdfplumber.open(str(pdf_path)) as pdf:
+        for page in pdf.pages:
+            if page.extract_words():
+                return True
+    return False
+
+
+def _geometry_question_to_serverworld(gq: Dict[str, Any], out_dir: Path) -> Dict[str, Any]:
+    num = gq["number"]
+    stem = gq.get("stem_text", "")
+    section = gq.get("section", "")
+    raw_flags = gq.get("flags", {})
+    if isinstance(raw_flags, dict):
+        info_flags = list(raw_flags.get("info", []))
+        review_flags = list(raw_flags.get("review", []))
+    else:
+        info_flags = [f for f in raw_flags if f in geometry_parser.INFO_FLAGS]
+        review_flags = [f for f in raw_flags if f not in geometry_parser.INFO_FLAGS]
+    flags = {"info": info_flags, "review": review_flags}
+    answer = gq.get("answer")
+    ans_idx = (answer - 1) if answer in (1, 2, 3, 4) else None
+
+    opts_text: List[str] = []
+    opt_imgs: List[str] = []
+    has_any_math = False
+
+    for opt in gq.get("options", []):
+        opt_text = opt.get("text", "")
+        opt_uri = _read_png_data_uri(out_dir / opt["image"]) if opt.get("image") else ""
+        opt_math = bool(opt.get("has_math"))
+        if opt_math:
+            has_any_math = True
+        opts_text.append(opt_text)
+        opt_imgs.append(opt_uri)
+
+    stem_img_uri = _read_png_data_uri(out_dir / gq["stem_image"]) if gq.get("stem_image") else ""
+    stem_has_pua = geometry_parser.has_pua_or_replacement(stem)
+    figure = _read_png_data_uri(out_dir / gq["figure_image"]) if gq.get("figure_image") else ""
+    figure_review = "figure_boundary_review" in review_flags
+    raw_stem = stem if stem_img_uri and (stem_has_pua or figure_review) else ""
+    if raw_stem:
+        stem = ""  # The PDF crop carries the formula. Keep raw glyphs for audit only.
+    content_blocks: List[Dict[str, Any]] = []
+    if stem_img_uri:
+        content_blocks.append({"type": "IMAGE", "ref": "image", "value": stem_img_uri})
+    elif stem:
+        content_blocks.append({"type": "TEXT", "value": stem})
+        if figure:
+            content_blocks.append({"type": "IMAGE", "ref": "image", "value": figure})
+
+    signals: List[Dict[str, str]] = [
+        {"severity": "WARNING", "code": f.upper(), "message": f}
+        for f in review_flags
+    ]
+    if figure_review or (gq.get("figure_image") and not figure):
+        signals.append({"severity": "CRITICAL", "code": "verify_figure",
+                        "message": "Verify diagram and surrounding text against PDF", "target": "stem"})
+    if stem_has_pua:
+        signals.append({"severity": "CRITICAL", "code": "unmapped_pua_glyph",
+                        "message": "Unmapped PDF glyphs in source stem", "target": "stem"})
+    if any(opt.get("overprinted_charge") for opt in gq.get("options", [])):
+        signals.append({"severity": "CRITICAL", "code": "verify_charge_position",
+                        "message": "Verify raised charges against the option crops", "target": "options"})
+    critical = any(signal["severity"] == "CRITICAL" for signal in signals)
+
+    q_obj: Dict[str, Any] = {
+        "num": num,
+        "q": stem,
+        "opts": opts_text,
+        "ans": ans_idx,
+        "answer": answer,
+        "flags": flags,
+        "marks": 1,
+        "explanation": "",
+        "topic": section or "General",
+        "section": section,
+        "questionType": "MCQ",
+        "passage": "",
+        "stem_image": stem_img_uri or None,
+        "content_blocks": content_blocks,
+        "mathStatus": "katex" if (has_any_math or stem_has_pua or "$" in stem or any("$" in o for o in opts_text)) else "plain",
+        "review_status": "needs_review",
+        "uncertainty": {
+            "questionNumber": num,
+            "level": "CRITICAL" if critical else ("WARNING" if review_flags else "OK"),
+            "needsVisualFallback": bool(critical or review_flags or stem_img_uri),
+            "signals": signals,
+        },
+        "sourcePages": gq.get("pages", []),
+    }
+    if stem_img_uri:
+        q_obj["image"] = stem_img_uri
+        q_obj["visualFallbackStem"] = stem_img_uri
+        if raw_stem:
+            q_obj["rawStemText"] = raw_stem
+    elif figure:
+        q_obj["image"] = figure
+    if any(opt_imgs):
+        q_obj["optionImages"] = opt_imgs
+    return q_obj
+
+
+@app.post("/parse-geometry")
+def parse_geometry_pdf(req: StructureRequest, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    _verify_auth(authorization)
+    t0 = time.time()
+
+    raw_b64 = (req.pdf_base64 or "").strip()
+    if raw_b64.startswith("data:"):
+        comma = raw_b64.find(",")
+        if comma == -1:
+            return {"success": False, "error": "Invalid PDF data URI."}
+        raw_b64 = raw_b64[comma + 1:]
+
+    try:
+        pdf_bytes = base64.b64decode(raw_b64, validate=True)
+    except Exception:
+        return {"success": False, "error": "Invalid Base64 PDF payload."}
+
+    if len(pdf_bytes) == 0 or len(pdf_bytes) > MAX_PDF_BYTES:
+        return {"success": False, "error": f"PDF size must be between 1 byte and {MAX_PDF_BYTES // (1024 * 1024)} MB."}
+
+    if not pdf_bytes.startswith(b"%PDF-"):
+        return {"success": False, "error": "Uploaded payload is not a valid PDF."}
+
+    with tempfile.TemporaryDirectory(prefix="sw_vps_geom_") as tmp:
+        tmp_dir = Path(tmp)
+        pdf_path = tmp_dir / "input.pdf"
+        out_dir = tmp_dir / "out"
+        pdf_path.write_bytes(pdf_bytes)
+
+        if not _pdf_has_text_layer(pdf_path):
+            raise HTTPException(
+                status_code=422,
+                detail="PDF has no readable text layer; fall back to MinerU extraction.",
+            )
+
+        try:
+            summary = geometry_parser.parse_pdf(pdf_path, out_dir)
+        except geometry_parser.TwoColumnNotSupportedError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        if summary["question_count"] < 2:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Only {summary['question_count']} sequential question anchor(s) found "
+                    "(minimum 2 required); fall back to MinerU extraction."
+                ),
+            )
+        if summary["answer_key"] == "present" and summary["answers_parsed"] == 0:
+            raise HTTPException(
+                status_code=422,
+                detail="Answer key detected but 0 answers parsed; fall back to MinerU extraction.",
+            )
+
+        raw_questions = json.loads(Path(summary["out_json"]).read_text(encoding="utf-8"))
+        sw_questions = [_geometry_question_to_serverworld(gq, out_dir) for gq in raw_questions]
 
         return {
             "success": True,
-            "parser": "mineru",
+            "parser": "geometry",
             "elapsed_ms": int((time.time() - t0) * 1000),
-            "parser_meta": {
-                "pages_parsed": used_pages,
-                "timed_out_full": timed_out_full,
-                "picture_count": img_info["total"],
-                "resolved_images_count": len(img_info["resolved"]),
-                "unresolved_images": img_info["unresolved"],
+            "summary": {
+                "question_count": summary["question_count"],
+                "answers_parsed": summary["answers_parsed"],
+                "answer_key": summary["answer_key"],
+                "layout": summary["layout"],
+                "rejected_anchor_candidates": summary["rejected_anchor_candidates"],
+                "missing_numbers": summary["missing_numbers"],
+                "flagged_question_numbers": summary["flagged_question_numbers"],
+                "continued_question_numbers": summary["continued_question_numbers"],
             },
-            "questions": questions,
+            "questions": sw_questions,
         }

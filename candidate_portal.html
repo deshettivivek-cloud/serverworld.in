@@ -5980,6 +5980,7 @@ function stopFocusMonitoring(){
 }
 
 let ServerWorldAttemptToken = null;
+let ServerWorldAttemptBackend = 'php';
 
 async function startServerWorldExam(){
   if(!$('ServerWorldAgree').checked){
@@ -6102,7 +6103,12 @@ async function startServerWorldExam(){
       const sbAtt = await dbCandidateStartAttempt(examId, accessCode);
       if(sbAtt && sbAtt.success && sbAtt.token){
         ServerWorldAttemptToken = sbAtt.token;
+        ServerWorldAttemptBackend = 'supabase';
+        writeOfflineQueue(sbAtt.token, []);
+        updateSyncStatusPill(navigator.onLine === false ? 'offline' : 'online', 0);
         sessionStorage.setItem('sw_active_attempt', JSON.stringify({
+          token: sbAtt.token,
+          backend: 'supabase',
           token: sbAtt.token,
           examId: examId,
           code: accessCode,
@@ -6195,6 +6201,10 @@ function updateSyncStatusPill(mode, pendingCount){
 
 function enqueuePendingResponse(token, qIdx, selectedOption, isMarked){
   if(!token || ServerWorldAttemptLocked || ServerWorldSubmissionInFlight) return [];
+  if(ServerWorldAttemptBackend === 'supabase'){
+    updateSyncStatusPill(navigator.onLine === false ? 'offline' : 'online', 0);
+    return [];
+  }
   const qList = readOfflineQueue(token);
   const seq = ++ServerWorldQueueSeq;
   const entry = {
@@ -6216,6 +6226,10 @@ function enqueuePendingResponse(token, qIdx, selectedOption, isMarked){
 
 async function flushPendingResponses(tokenOverride){
   const token = tokenOverride || ServerWorldAttemptToken;
+  if(ServerWorldAttemptBackend === 'supabase'){
+    updateSyncStatusPill(navigator.onLine === false ? 'offline' : 'online', 0);
+    return { ok: true, flushed: 0, remaining: 0 };
+  }
   if(!token || ServerWorldQueueFlushing || ServerWorldAttemptLocked) return { ok: true, flushed: 0, remaining: readOfflineQueue(token).length };
   let queue = readOfflineQueue(token);
   if(queue.length === 0){
@@ -6287,6 +6301,10 @@ function handleAttemptRecoveryLock(msg){
 
 async function sendExamHeartbeat(){
   if(!ServerWorldAttemptToken || ServerWorldHeartbeatInFlight || ServerWorldAttemptLocked) return;
+  if(ServerWorldAttemptBackend === 'supabase'){
+    updateSyncStatusPill(navigator.onLine === false ? 'offline' : 'online', 0);
+    return;
+  }
   ServerWorldHeartbeatInFlight = true;
   const token = ServerWorldAttemptToken;
   try {
@@ -6376,6 +6394,10 @@ function stopServerWorldHeartbeat(){
 
 function autoSaveResponse(qIdx, selectedOption, isMarked){
   if(!ServerWorldAttemptToken || ServerWorldAttemptLocked || ServerWorldSubmissionInFlight) return;
+  if(ServerWorldAttemptBackend === 'supabase'){
+    updateSyncStatusPill(navigator.onLine === false ? 'offline' : 'online', 0);
+    return;
+  }
   const token = ServerWorldAttemptToken;
   const queued = enqueuePendingResponse(token, qIdx, selectedOption, isMarked);
   if(navigator.onLine === false){
@@ -6863,6 +6885,47 @@ async function executeFinalSubmit(){
       exitFullScreenMode();
       releaseExamWakeLock();
       if(ServerWorldTimer) clearInterval(ServerWorldTimer);
+      fallbackLocalSubmit();
+      return;
+    }
+
+    if(ServerWorldAttemptBackend === 'supabase' && typeof dbCandidateSubmitAttempt === 'function' && ServerWorldCurrentExam){
+      writeOfflineQueue(ServerWorldAttemptToken, []);
+      ServerWorldInternalDialogActive = true;
+      stopServerWorldHeartbeat();
+      stopFocusMonitoring();
+      closeSubmitConfirmModal();
+      exitFullScreenMode();
+      releaseExamWakeLock();
+      if(ServerWorldTimer) clearInterval(ServerWorldTimer);
+
+      const sbSub = await dbCandidateSubmitAttempt({
+        examId: ServerWorldCurrentExam.id,
+        attemptToken: ServerWorldAttemptToken,
+        answers: ServerWorldAnswers,
+        tabSwitchCount: ServerWorldTabSwitchCount,
+        fullscreenExitCount: ServerWorldFullscreenExitCount,
+        timeTakenSeconds: Math.max(1, Math.floor((Date.now() - ServerWorldExamStartTime) / 1000))
+      });
+      if(sbSub && sbSub.success){
+        sessionStorage.removeItem('sw_active_attempt');
+        ServerWorldAttemptToken = null;
+        ServerWorldAttemptBackend = 'php';
+        closeServerWorld();
+        await syncResults();
+        if(sbSub.visibility === 'hidden'){
+          alert('Your examination has been submitted successfully. Scores will be published after review by the administrator.');
+          switchTab('home');
+          return;
+        }
+        if(sbSub.result){
+          showResultDetail(sbSub.result);
+          return;
+        }
+      } else if(sbSub && !sbSub.backendUnavailable){
+        alert('⚠️ ' + formatApiError(sbSub.error, 'Submission failed. Please try again.'));
+        return;
+      }
       fallbackLocalSubmit();
       return;
     }

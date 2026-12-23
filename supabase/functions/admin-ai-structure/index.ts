@@ -3,6 +3,7 @@ import {
   jsonResponse,
   requireRole,
 } from '../_shared/security.ts';
+import { routePdfStructuring } from './route.ts';
 
 Deno.serve(async (req: Request) => {
   const preflight = handleCorsPreflight(req);
@@ -31,57 +32,17 @@ Deno.serve(async (req: Request) => {
       return jsonResponse(req, 400, { success: false, error: 'Missing pdf_base64 payload.' });
     }
 
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    if (cloudSecret) {
-      headers['Authorization'] = `Bearer ${cloudSecret}`;
-    }
+    const result = await routePdfStructuring({
+      cloudUrl,
+      cloudSecret,
+      pdfBase64,
+      parser: typeof body.parser === 'string' ? body.parser : undefined,
+      pages: typeof body.pages === 'string' ? body.pages : undefined,
+      useGemini: !!body.use_gemini,
+      model: typeof body.model === 'string' ? body.model : undefined,
+    });
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 140_000);
-    let upstream: Response;
-    try {
-      upstream = await fetch(cloudUrl, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          pdf_base64: pdfBase64,
-          parser: body.parser || 'mineru',
-          pages: body.pages || 'all',
-          use_gemini: !!body.use_gemini,
-          model: body.model || undefined,
-        }),
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timeoutId);
-    }
-
-    const upstreamText = await upstream.text();
-    let parsed: Record<string, unknown> | null = null;
-    try {
-      parsed = JSON.parse(upstreamText);
-    } catch {
-      parsed = null;
-    }
-
-    if (!parsed) {
-      return jsonResponse(req, 502, {
-        success: false,
-        error: `Cloud MinerU VPS returned non-JSON response (HTTP ${upstream.status}).`,
-      });
-    }
-
-    if (!upstream.ok && !parsed.error) {
-      const detail = parsed.detail;
-      parsed.success = false;
-      parsed.error = typeof detail === 'string'
-        ? detail
-        : (detail ? JSON.stringify(detail) : `Cloud MinerU VPS error (HTTP ${upstream.status}).`);
-    }
-
-    return jsonResponse(req, upstream.status, parsed);
+    return jsonResponse(req, result.status, result.body);
   } catch (err) {
     const msg = err instanceof Error && err.name === 'AbortError'
       ? 'Cloud MinerU VPS request timed out. Try a smaller page range (e.g. 1-5).'
