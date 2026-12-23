@@ -496,7 +496,11 @@ def _gemini_call_vision(
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
                     body = json.loads(resp.read().decode("utf-8"))
                 text_out = body["candidates"][0]["content"]["parts"][0]["text"]
-                return json.loads(text_out)
+                try:
+                    return json.loads(text_out)
+                except json.JSONDecodeError:
+                    repaired = re.sub(r'(?<!\\)\\(?![\\"/bfnrtu])', r'\\\\', text_out)
+                    return json.loads(repaired)
             except urllib.error.HTTPError as exc:
                 if exc.code in (429, 503) and attempt == 0:
                     time.sleep(2.0)
@@ -531,9 +535,7 @@ def _gemini_transcribe_crops(
     if not items:
         return
 
-    batch_size = 20
-    for start in range(0, len(items), batch_size):
-        batch = items[start:start + batch_size]
+    def _run_batch(batch: List[Dict[str, Any]]) -> None:
         manifest = ", ".join(f"Image {i + 1} = {it['id']} ({it['kind']})" for i, it in enumerate(batch))
         prompt = (
             f"You are given {len(batch)} cropped exam images in order: {manifest}. "
@@ -544,7 +546,10 @@ def _gemini_transcribe_crops(
         res = _gemini_call_vision(prompt, [it["uri"] for it in batch], api_key, model, timeout=45.0)
         results = res.get("results") if isinstance(res, dict) else None
         if not isinstance(results, dict):
-            continue
+            if len(batch) > 5:
+                for sub_start in range(0, len(batch), 5):
+                    _run_batch(batch[sub_start:sub_start + 5])
+            return
         for it in batch:
             entry = results.get(it["id"])
             if not isinstance(entry, dict) or entry.get("has_diagram"):
@@ -584,6 +589,10 @@ def _gemini_transcribe_crops(
                     warn = any(s.get("severity") == "WARNING" for s in sigs)
                     q["uncertainty"]["level"] = "CRITICAL" if crit else ("WARNING" if warn else "OK")
                     q["uncertainty"]["needsVisualFallback"] = bool(crit or warn or q.get("stem_image"))
+
+    batch_size = 20
+    for start in range(0, len(items), batch_size):
+        _run_batch(items[start:start + batch_size])
 
 
 @app.post("/parse-geometry")
