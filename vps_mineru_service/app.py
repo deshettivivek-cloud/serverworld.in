@@ -458,28 +458,32 @@ def _gemini_call_vision(
             "responseMimeType": "application/json",
         },
     }
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-    for attempt in range(2):
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-            text_out = body["candidates"][0]["content"]["parts"][0]["text"]
-            return json.loads(text_out)
-        except urllib.error.HTTPError as exc:
-            if exc.code == 429 and attempt == 0:
-                time.sleep(4.0)
-                continue
-            logger.warning("Gemini vision transcription failed: %s", exc)
-            return None
-        except Exception as exc:
-            logger.warning("Gemini vision transcription failed: %s", exc)
-            return None
+    models_to_try = [model]
+    if model not in ("gemini-flash-lite-latest", "gemini-3.1-flash-lite-preview"):
+        models_to_try.append("gemini-flash-lite-latest")
+    for try_model in models_to_try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{try_model}:generateContent?key={api_key}"
+        for attempt in range(2):
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                text_out = body["candidates"][0]["content"]["parts"][0]["text"]
+                return json.loads(text_out)
+            except urllib.error.HTTPError as exc:
+                if exc.code in (429, 503) and attempt == 0:
+                    time.sleep(2.0)
+                    continue
+                logger.warning("Gemini vision transcription failed (%s): %s", try_model, exc)
+                break
+            except Exception as exc:
+                logger.warning("Gemini vision transcription failed (%s): %s", try_model, exc)
+                return None
     return None
 
 
