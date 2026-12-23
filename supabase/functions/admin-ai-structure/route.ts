@@ -94,7 +94,9 @@ export function normalizeGeometryQuestion(q: Record<string, unknown>, idx: numbe
 
 export async function routePdfStructuring(input: RoutePdfInput): Promise<RoutePdfResult> {
   const fetchImpl = input.fetchFn ?? fetch;
-  const geomTimeoutMs = input.geometryTimeoutMs ?? GEOMETRY_TIMEOUT_MS;
+  const geomTimeoutMs = input.useGemini
+    ? Math.max(input.geometryTimeoutMs ?? GEOMETRY_TIMEOUT_MS, 110_000)
+    : (input.geometryTimeoutMs ?? GEOMETRY_TIMEOUT_MS);
   const maxStructureTimeoutMs = input.structureTimeoutMs ?? STRUCTURE_TIMEOUT_MS;
 
   const headers: Record<string, string> = {
@@ -115,7 +117,11 @@ export async function routePdfStructuring(input: RoutePdfInput): Promise<RoutePd
     const geomRes = await fetchImpl(geometryUrl, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ pdf_base64: input.pdfBase64 }),
+      body: JSON.stringify({
+        pdf_base64: input.pdfBase64,
+        use_gemini: !!input.useGemini,
+        model: input.model || undefined,
+      }),
       signal: geomController.signal,
     });
 

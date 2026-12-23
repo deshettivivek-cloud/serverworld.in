@@ -203,3 +203,65 @@ def test_low_memory_with_server_running_stops_and_recovers(monkeypatch):
     stop_calls = [args for args, _ in calls if len(args) >= 3 and args[1:3] == ["server", "stop"]]
     assert len(stop_calls) == 2
     assert any(len(a) >= 2 and a[1] == "parse" for a, _ in calls)
+
+
+def test_gemini_transcribe_crops_converts_pua_and_preserves_diagrams(monkeypatch):
+    calls = []
+
+    def _fake_vision(prompt, uris, api_key, model, timeout=25.0):
+        calls.append((len(uris), prompt[:20]))
+        if "exam question image" in prompt:
+            return {"has_diagram": False, "text": r"1. Let $\alpha + \beta = 5$."}
+        if len(uris) == 4 and uris[0].endswith("CHEM"):
+            return {"options": ["IMAGE_ONLY", "IMAGE_ONLY", "IMAGE_ONLY", "IMAGE_ONLY"]}
+        return {"options": [r"$\frac{1}{2}$", "1", "2", "3"]}
+
+    monkeypatch.setattr(mineru_app, "_gemini_call_vision", _fake_vision)
+
+    q_pua = {
+        "num": 1, "q": "", "rawStemText": "1. Let \uf061 + \uf062 = 5",
+        "stem_image": "data:image/png;base64,STEM1", "image": "data:image/png;base64,STEM1",
+        "visualFallbackStem": "data:image/png;base64,STEM1",
+        "opts": ["Option 1", "Option 2", "Option 3", "Option 4"],
+        "optionImages": ["data:image/png;base64,O1", "data:image/png;base64,O2", "data:image/png;base64,O3", "data:image/png;base64,O4"],
+        "flags": {"info": [], "review": []},
+        "content_blocks": [{"type": "IMAGE", "value": "data:image/png;base64,STEM1"}],
+        "mathStatus": "katex",
+        "uncertainty": {"level": "CRITICAL", "needsVisualFallback": True, "signals": [{"code": "unmapped_pua_glyph", "severity": "CRITICAL"}]},
+    }
+    q_diag = {
+        "num": 28, "q": "", "rawStemText": "28. See figure below",
+        "stem_image": "data:image/png;base64,DIAG28", "image": "data:image/png;base64,DIAG28",
+        "opts": ["1", "2", "3", "4"],
+        "flags": {"info": [], "review": ["figure_boundary_review"]},
+        "content_blocks": [{"type": "IMAGE", "value": "data:image/png;base64,DIAG28"}],
+        "mathStatus": "plain",
+        "uncertainty": {"level": "CRITICAL", "needsVisualFallback": True, "signals": [{"code": "verify_figure", "severity": "CRITICAL"}]},
+    }
+    q_chem = {
+        "num": 60, "q": "60. Base in cytidine is",
+        "stem_image": None,
+        "opts": ["Option 1", "Option 2", "Option 3", "Option 4"],
+        "optionImages": ["data:image/png;base64,CHEM", "data:image/png;base64,C2", "data:image/png;base64,C3", "data:image/png;base64,C4"],
+        "flags": {"info": [], "review": []},
+        "content_blocks": [{"type": "TEXT", "value": "60. Base in cytidine is"}],
+        "mathStatus": "plain",
+        "uncertainty": {"level": "OK", "needsVisualFallback": False, "signals": []},
+    }
+
+    mineru_app._gemini_transcribe_crops([q_pua, q_diag, q_chem], "fake-key", "gemini-2.5-flash")
+
+    assert q_pua["q"] == r"1. Let $\alpha + \beta = 5$."
+    assert q_pua["stem_image"] is None
+    assert "image" not in q_pua and "rawStemText" not in q_pua
+    assert q_pua["opts"] == [r"$\frac{1}{2}$", "1", "2", "3"]
+    assert "optionImages" not in q_pua
+    assert q_pua["uncertainty"]["level"] == "OK"
+
+    # Diagram question is untouched
+    assert q_diag["stem_image"] == "data:image/png;base64,DIAG28"
+    assert q_diag["uncertainty"]["level"] == "CRITICAL"
+
+    # Chemical structures stay as optionImages
+    assert len(q_chem["optionImages"]) == 4
+    assert q_chem["opts"] == ["Option 1", "Option 2", "Option 3", "Option 4"]

@@ -16,6 +16,9 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -33,6 +36,8 @@ app = FastAPI(title="ServerWorld Cloud MinerU Service", version="1.0.0")
 
 MINERU_BIN = os.environ.get("MINERU_BIN", "mineru")
 CLOUD_SECRET = os.environ.get("MINERU_CLOUD_SECRET", "").strip()
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
 MAX_PDF_BYTES = int(os.environ.get("MAX_PDF_BYTES", str(25 * 1024 * 1024)))
 PARSE_TIMEOUT_SEC = int(os.environ.get("MINERU_TIMEOUT_SEC", "120"))
 MINERU_LOCK_TIMEOUT_SEC = float(os.environ.get("MINERU_LOCK_TIMEOUT_SEC", "30"))
@@ -418,6 +423,137 @@ def _geometry_question_to_serverworld(gq: Dict[str, Any], out_dir: Path) -> Dict
     return q_obj
 
 
+def _is_clean_katex_text(text: str) -> bool:
+    if not text or not text.strip():
+        return False
+    if geometry_parser.has_pua_or_replacement(text):
+        return False
+    if text.count("$") % 2 != 0:
+        return False
+    return True
+
+
+def _gemini_call_vision(
+    prompt: str,
+    image_data_uris: List[str],
+    api_key: str,
+    model: str,
+    timeout: float = 25.0,
+) -> Optional[Dict[str, Any]]:
+    parts: List[Dict[str, Any]] = [{"text": prompt}]
+    for uri in image_data_uris:
+        if not uri or "," not in uri:
+            continue
+        header, b64 = uri.split(",", 1)
+        mime = "image/png"
+        if "image/jpeg" in header:
+            mime = "image/jpeg"
+        parts.append({"inline_data": {"mime_type": mime, "data": b64}})
+    if len(parts) <= 1:
+        return None
+    payload = {
+        "contents": [{"parts": parts}],
+        "generationConfig": {
+            "temperature": 0.0,
+            "responseMimeType": "application/json",
+        },
+    }
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        text_out = body["candidates"][0]["content"]["parts"][0]["text"]
+        return json.loads(text_out)
+    except Exception as exc:
+        logger.warning("Gemini vision transcription failed: %s", exc)
+        return None
+
+
+def _gemini_transcribe_question(q: Dict[str, Any], api_key: str, model: str) -> None:
+    stem_uri = q.get("stem_image")
+    raw_stem = q.get("rawStemText") or q.get("q") or ""
+    has_fig_ref = bool(re.search(r"\b(?:figure|graph|diagram|circuit)\b", raw_stem, re.I))
+    has_fig_flag = "figure_boundary_review" in (q.get("flags", {}).get("review") or [])
+
+    if stem_uri and not has_fig_ref and not has_fig_flag:
+        prompt = (
+            "Transcribe this exam question image into clean text with inline KaTeX math ($...$). "
+            "If the image contains any diagram, circuit, graph, or drawing, return {\"has_diagram\": true, \"text\": \"\"}. "
+            "Otherwise return {\"has_diagram\": false, \"text\": \"...\"} with exact symbols, subscripts, superscripts, and fractions in $...$."
+        )
+        res = _gemini_call_vision(prompt, [stem_uri], api_key, model)
+        if res and not res.get("has_diagram"):
+            txt = str(res.get("text") or "").strip()
+            if _is_clean_katex_text(txt):
+                q["q"] = txt
+                q["stem_image"] = None
+                q.pop("image", None)
+                q.pop("visualFallbackStem", None)
+                q.pop("rawStemText", None)
+                q["content_blocks"] = [{"type": "MATH" if "$" in txt else "TEXT", "value": txt}]
+                if "$" in txt:
+                    q["mathStatus"] = "katex"
+                sigs = [s for s in q["uncertainty"]["signals"] if s.get("code") != "unmapped_pua_glyph"]
+                q["uncertainty"]["signals"] = sigs
+                crit = any(s.get("severity") == "CRITICAL" for s in sigs)
+                warn = any(s.get("severity") == "WARNING" for s in sigs)
+                q["uncertainty"]["level"] = "CRITICAL" if crit else ("WARNING" if warn else "OK")
+                q["uncertainty"]["needsVisualFallback"] = bool(crit or warn)
+
+    opt_imgs = q.get("optionImages") or []
+    non_empty = [(idx, uri) for idx, uri in enumerate(opt_imgs) if uri]
+    if non_empty:
+        prompt = (
+            f"Transcribe these {len(non_empty)} MCQ option images in order into clean text with inline KaTeX ($...$). "
+            "For any option that is a chemical structure, graph, or drawing that cannot be written cleanly in KaTeX, return \"IMAGE_ONLY\" for that entry. "
+            "Return JSON: {\"options\": [\"...\", ...]} with exactly the same length."
+        )
+        res = _gemini_call_vision(prompt, [uri for _, uri in non_empty], api_key, model)
+        transcribed = res.get("options") if isinstance(res, dict) else None
+        if isinstance(transcribed, list) and len(transcribed) == len(non_empty):
+            for (opt_idx, _), val in zip(non_empty, transcribed):
+                s_val = str(val or "").strip()
+                if s_val and s_val != "IMAGE_ONLY" and _is_clean_katex_text(s_val):
+                    q["opts"][opt_idx] = s_val
+                    opt_imgs[opt_idx] = ""
+                    if "$" in s_val:
+                        q["mathStatus"] = "katex"
+            if not any(opt_imgs):
+                q.pop("optionImages", None)
+                sigs = [s for s in q["uncertainty"]["signals"] if s.get("code") != "verify_charge_position"]
+                q["uncertainty"]["signals"] = sigs
+                crit = any(s.get("severity") == "CRITICAL" for s in sigs)
+                warn = any(s.get("severity") == "WARNING" for s in sigs)
+                q["uncertainty"]["level"] = "CRITICAL" if crit else ("WARNING" if warn else "OK")
+                q["uncertainty"]["needsVisualFallback"] = bool(crit or warn or q.get("stem_image"))
+
+
+def _gemini_transcribe_crops(
+    sw_questions: List[Dict[str, Any]],
+    api_key: str,
+    model: str,
+) -> None:
+    targets = [
+        q for q in sw_questions
+        if q.get("stem_image") or any(q.get("optionImages") or [])
+    ]
+    if not targets:
+        return
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futures = [pool.submit(_gemini_transcribe_question, q, api_key, model) for q in targets]
+        for fut in futures:
+            try:
+                fut.result()
+            except Exception as exc:
+                logger.warning("Gemini worker error: %s", exc)
+
+
 @app.post("/parse-geometry")
 def parse_geometry_pdf(req: StructureRequest, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     _verify_auth(authorization)
@@ -473,6 +609,11 @@ def parse_geometry_pdf(req: StructureRequest, authorization: Optional[str] = Hea
 
         raw_questions = json.loads(Path(summary["out_json"]).read_text(encoding="utf-8"))
         sw_questions = [_geometry_question_to_serverworld(gq, out_dir) for gq in raw_questions]
+
+        api_key = os.environ.get("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY
+        model_name = (req.model or "").strip() or os.environ.get("GEMINI_MODEL", "").strip() or GEMINI_MODEL
+        if req.use_gemini and api_key:
+            _gemini_transcribe_crops(sw_questions, api_key, model_name)
 
         return {
             "success": True,
