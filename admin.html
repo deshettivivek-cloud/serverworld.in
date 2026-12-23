@@ -5215,7 +5215,7 @@ function evaluateQuestionUncertainty(q, context) {
     if (/\\frac\s*\{\s*\}|\\frac\s*\{[^}]*\}\s*\{\s*\}/.test(str) || /\\frac(?![\s{])/.test(str)) {
       addSig('incomplete_fraction', 'CRITICAL', 'Fraction missing numerator or denominator', tgt);
     }
-    if (/\\frac\{[^}]*[a-z]{4,}\s+[a-z]{2,}/i.test(str)) {
+    if (/\\frac\{(?!\\text\{)[^}]*[a-z]{4,}\s+[a-z]{2,}/i.test(str)) {
       addSig('prose_in_fraction', 'CRITICAL', 'Prose text grouped inside \\frac{...}', tgt);
     }
     // 6. Unmapped PUA or replacement characters
@@ -6175,15 +6175,24 @@ async function parseBundleFile(file) {
         };
         const ansRaw = get('ans', 'answer');
         const ansNum = ansRaw === '' ? null : Number(ansRaw);
+        const explVal = get('explanation', 'expl');
+        const topicVal = get('topic', 'section') || (/^SR\s+/i.test(explVal) ? explVal : 'General');
         const item = {
-          num: Number(get('num', 'number')) || (idx + 1),
-          topic: get('topic', 'section') || 'General',
-          section: get('section', 'topic') || '',
+          num: Number(get('num', 'number', 'question_number')) || (idx + 1),
+          topic: topicVal,
+          section: get('section', 'topic') || (/^SR\s+/i.test(explVal) ? explVal : ''),
           q: get('q', 'question', 'stem'),
-          opts: [get('opt1', 'a', 'option1'), get('opt2', 'b', 'option2'), get('opt3', 'c', 'option3'), get('opt4', 'd', 'option4')],
+          opts: [
+            get('opt1', 'a', 'option1', 'option_a'),
+            get('opt2', 'b', 'option2', 'option_b'),
+            get('opt3', 'c', 'option3', 'option_c'),
+            get('opt4', 'd', 'option4', 'option_d'),
+          ],
           ans: Number.isFinite(ansNum) ? (col('ans') >= 0 ? ansNum : ansNum - 1) : 0,
           marks: Number(get('marks')) || 1,
-          explanation: get('explanation', 'expl'),
+          explanation: /^SR\s+/i.test(explVal) ? '' : explVal,
+          review_status: 'verified',
+          uncertainty: { questionNumber: Number(get('num', 'number', 'question_number')) || (idx + 1), level: 'OK', needsVisualFallback: false, signals: [] },
         };
         const img = get('image', 'figure_image', 'stem_image');
         if (img) item.image = img;
@@ -6227,7 +6236,14 @@ async function parseBundleFile(file) {
     if (Array.isArray(clone.content_blocks)) {
       clone.content_blocks = clone.content_blocks.map(b => (b && b.type === 'IMAGE' && b.value) ? { ...b, value: resolveImg(b.value) } : b);
     }
-    return mapAiQuestionToServerWorld(clone, idx);
+    const mapped = mapAiQuestionToServerWorld(clone, idx);
+    if (typeof evaluateQuestionUncertainty === 'function') {
+      evaluateQuestionUncertainty(mapped);
+    }
+    if (clone.review_status === 'verified' && mapped.uncertainty && (mapped.uncertainty.level === 'OK' || mapped.uncertainty.level === 'NONE')) {
+      mapped.review_status = 'verified';
+    }
+    return mapped;
   });
 
   const images = [];

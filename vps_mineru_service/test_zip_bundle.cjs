@@ -136,7 +136,25 @@ async function run() {
   });
   assert.equal(jsonRes.questions.length, 1);
   assert.equal(jsonRes.questions[0].q, 'Plain $x^2$');
-  console.log('ZIP & JSON bundle tests passed:', saved[0].questions.length, 'questions,', csvRes.images.length, 'CSV image');
+  // 4. Test verified CSV + diagrams-only ZIP bundle (all 75 questions as text, only diagram questions have images, 0 errors)
+  const verPath = path.join(__dirname, '..', 'uploads', 'sr_mpc_ready', 'sr_mpc_13_12_2026_verified_bundle.zip');
+  const verBuf = fs.readFileSync(verPath);
+  const verRes = await env.parseBundleFile({
+    name: 'sr_mpc_13_12_2026_verified_bundle.zip',
+    arrayBuffer: async () => verBuf.buffer.slice(verBuf.byteOffset, verBuf.byteOffset + verBuf.byteLength)
+  });
+  assert.equal(verRes.questions.length, 75);
+  assert.equal(verRes.images.length, 12);
+  const diagNums = verRes.questions.filter(q => q.image).map(q => q.num);
+  assert.deepEqual(Array.from(diagNums), [28, 33, 34, 37, 43, 45, 48, 50]);
+  const optImgNums = verRes.questions.filter(q => q.optionImages && q.optionImages.some(Boolean)).map(q => q.num);
+  assert.deepEqual(Array.from(optImgNums), [60]);
+  assert.equal(verRes.questions.filter(q => q.review_status !== 'verified').length, 0);
+  assert.equal(env.validateExamForPublication(verRes.questions).canPublish, true);
+  assert.ok(env.window.SWRenderer.renderQuestion(verRes.questions[27]).includes('data:image/png;base64,'));
+  assert.ok(!env.window.SWRenderer.renderQuestion(verRes.questions[0]).includes('<img'));
+
+  console.log('ZIP & JSON bundle tests passed:', saved[0].questions.length, 'questions,', csvRes.images.length, 'CSV image, verified:', verRes.questions.length);
 }
 
 run().catch(e => { console.error(e); process.exitCode = 1; });
