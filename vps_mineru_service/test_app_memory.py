@@ -212,15 +212,15 @@ def test_gemini_transcribe_crops_converts_pua_and_preserves_diagrams(monkeypatch
         calls.append(len(uris))
         return {
             "results": {
-                "q1_stem": {"has_diagram": False, "text": r"1. Let $\alpha + \beta = 5$."},
-                "q1_opt0": {"has_diagram": False, "text": r"$\frac{1}{2}$"},
-                "q1_opt1": {"has_diagram": False, "text": "1"},
-                "q1_opt2": {"has_diagram": False, "text": "2"},
-                "q1_opt3": {"has_diagram": False, "text": "3"},
-                "q60_opt0": {"has_diagram": True, "text": ""},
-                "q60_opt1": {"has_diagram": True, "text": ""},
-                "q60_opt2": {"has_diagram": True, "text": ""},
-                "q60_opt3": {"has_diagram": True, "text": ""},
+                "i0_q1_stem": {"has_diagram": False, "text": r"1. Let $\alpha + \beta = 5$."},
+                "i0_q1_opt0": {"has_diagram": False, "text": r"$\frac{1}{2}$"},
+                "i0_q1_opt1": {"has_diagram": False, "text": "1"},
+                "i0_q1_opt2": {"has_diagram": False, "text": "2"},
+                "i0_q1_opt3": {"has_diagram": False, "text": "3"},
+                "i2_q60_opt0": {"has_diagram": True, "text": ""},
+                "i2_q60_opt1": {"has_diagram": True, "text": ""},
+                "i2_q60_opt2": {"has_diagram": True, "text": ""},
+                "i2_q60_opt3": {"has_diagram": True, "text": ""},
             }
         }
 
@@ -261,10 +261,17 @@ def test_gemini_transcribe_crops_converts_pua_and_preserves_diagrams(monkeypatch
 
     assert q_pua["q"] == r"1. Let $\alpha + \beta = 5$."
     assert q_pua["stem_image"] is None
-    assert "image" not in q_pua and "rawStemText" not in q_pua
+    assert q_pua["originalStemCrop"] == "data:image/png;base64,STEM1"
+    assert q_pua["rawStemText"] == "1. Let \uf061 + \uf062 = 5"
+    assert "image" not in q_pua
     assert q_pua["opts"] == [r"$\frac{1}{2}$", "1", "2", "3"]
     assert "optionImages" not in q_pua
-    assert q_pua["uncertainty"]["level"] == "OK"
+    assert q_pua["originalOptionCrops"] == ["data:image/png;base64,O1", "data:image/png;base64,O2", "data:image/png;base64,O3", "data:image/png;base64,O4"]
+    assert q_pua["review_status"] == "needs_review"
+    assert q_pua["uncertainty"]["level"] == "CRITICAL"
+    assert any(s["code"] == "unmapped_pua_glyph" for s in q_pua["uncertainty"]["signals"])
+    assert any(s["code"] == "ai_transcribed_stem" for s in q_pua["uncertainty"]["signals"])
+    assert any(s["code"] == "ai_transcribed_options" for s in q_pua["uncertainty"]["signals"])
 
     # Diagram question is untouched
     assert q_diag["stem_image"] == "data:image/png;base64,DIAG28"
@@ -273,3 +280,144 @@ def test_gemini_transcribe_crops_converts_pua_and_preserves_diagrams(monkeypatch
     # Chemical structures stay as optionImages
     assert len(q_chem["optionImages"]) == 4
     assert q_chem["opts"] == ["Option 1", "Option 2", "Option 3", "Option 4"]
+
+
+def test_parse_gemini_json_valid_and_malformed_latex_escapes():
+    # 1. Correctly escaped JSON with valid JSON escapes (\n, \", \\frac, \u03b1)
+    valid_raw = (
+        '{"results": {"i0_q1_stem": {"has_diagram": false, '
+        '"text": "Line 1\\nFind $\\\\frac{\\\\theta}{2} + \\\\beta + \\\\right) + \\\\nu$ for \\"x\\" and \\u03b1"}}}'
+    )
+    parsed = mineru_app._parse_gemini_json(valid_raw)
+    assert parsed is not None
+    txt = parsed["results"]["i0_q1_stem"]["text"]
+    assert "Line 1\nFind" in txt
+    assert r"$\frac{\theta}{2} + \beta + \right) + \nu$" in txt
+    assert '"x"' in txt and "α" in txt
+
+    # 2. Mixed valid JSON control escapes (\r\n, \t) AND malformed non-JSON LaTeX (\alpha, \sqrt)
+    mixed_raw = (
+        '```json\n'
+        '{"results": {"i0_q8_stem": {"has_diagram": false, '
+        '"text": "Line 1\\r\\nCol1\\tCol2 $\\alpha + \\sqrt{2} + \\\\frac{1}{2}$"}}}\n'
+        '```'
+    )
+    parsed2 = mineru_app._parse_gemini_json(mixed_raw)
+    assert parsed2 is not None
+    txt2 = parsed2["results"]["i0_q8_stem"]["text"]
+    assert "Line 1\r\nCol1\tCol2" in txt2
+    assert r"$\alpha + \sqrt{2} + \frac{1}{2}$" in txt2
+
+    # 3. Ambiguous unescaped \frac/\beta/\right/\theta/\nu inside JSON fails safely & flags CRITICAL
+    assert mineru_app._has_ambiguous_control_escape("$\x0crac{1}{2}$") is True
+    assert mineru_app._has_ambiguous_control_escape("$\x08eta$") is True
+    assert mineru_app._has_ambiguous_control_escape("$\x0dight)$") is True
+    assert mineru_app._has_ambiguous_control_escape("$\x09heta$") is True
+    assert mineru_app._has_ambiguous_control_escape("$$\nu$$") is True
+    assert mineru_app._has_ambiguous_control_escape("$$a + \nu = 0$$") is True
+    assert mineru_app._has_ambiguous_control_escape("speed \nu is constant") is True
+    assert mineru_app._has_ambiguous_control_escape("Frequency \nu_0") is True
+    assert mineru_app._has_ambiguous_control_escape("Line 1\nFind $\\frac{1}{2}$") is False
+    assert mineru_app._has_ambiguous_control_escape("Line 1\nunder the curve") is False
+    assert mineru_app._has_ambiguous_control_escape("Line 1\nequal to 5") is False
+    assert mineru_app._has_ambiguous_control_escape("Line 1\r\nCol1\tCol2 $\\frac{1}{2}$") is False
+    assert mineru_app._is_clean_katex_text("$$\n\\frac{1}{2}\n$$") is False
+    assert mineru_app._is_clean_katex_text("$$\\frac{1}{2}$$") is True
+
+    # 3b. End-to-end ambiguous \nu in display math and outside math retains original crop + CRITICAL
+    amb_qs = [
+        {
+            "num": 11, "q": "", "rawStemText": "11. \uf06e",
+            "stem_image": "data:image/png;base64,S11", "image": "data:image/png;base64,S11",
+            "opts": ["1", "2", "3", "4"], "flags": {"info": [], "review": []},
+            "content_blocks": [{"type": "IMAGE", "value": "data:image/png;base64,S11"}],
+            "mathStatus": "katex",
+            "uncertainty": {"level": "CRITICAL", "needsVisualFallback": True,
+                            "signals": [{"code": "unmapped_pua_glyph", "severity": "CRITICAL"}]},
+        },
+        {
+            "num": 12, "q": "", "rawStemText": "12. \uf06e",
+            "stem_image": "data:image/png;base64,S12", "image": "data:image/png;base64,S12",
+            "opts": ["1", "2", "3", "4"], "flags": {"info": [], "review": []},
+            "content_blocks": [{"type": "IMAGE", "value": "data:image/png;base64,S12"}],
+            "mathStatus": "katex",
+            "uncertainty": {"level": "CRITICAL", "needsVisualFallback": True,
+                            "signals": [{"code": "unmapped_pua_glyph", "severity": "CRITICAL"}]},
+        },
+    ]
+    parsed_amb = mineru_app._parse_gemini_json(
+        '{"results": {"i0_q11_stem": {"has_diagram": false, "text": "$$\\nu + 1$$"}, '
+        '"i1_q12_stem": {"has_diagram": false, "text": "Frequency \\nu_0"}}}'
+    )
+    assert parsed_amb is not None
+    # Simulate _gemini_transcribe_crops rejecting ambiguous entries while keeping crops
+    orig_call = mineru_app._gemini_call_vision
+    try:
+        mineru_app._gemini_call_vision = lambda *a, **kw: parsed_amb
+        mineru_app._gemini_transcribe_crops(amb_qs, "k", "gemini-flash-latest")
+    finally:
+        mineru_app._gemini_call_vision = orig_call
+    for aq, sig_b64 in zip(amb_qs, ("S11", "S12")):
+        assert aq["q"] == ""
+        assert aq["stem_image"] == f"data:image/png;base64,{sig_b64}"
+        assert aq["uncertainty"]["level"] == "CRITICAL"
+        assert any(s["code"] == "ambiguous_json_escape" for s in aq["uncertainty"]["signals"])
+
+    # 4. Unrecoverable JSON returns None safely
+    assert mineru_app._parse_gemini_json("{not valid json") is None
+
+
+def test_gemini_batch_split_partial_success_duplicate_nums_and_unsafe_rejection(monkeypatch):
+    # 25 stem items (including duplicate num=1) -> 20-batch fails, splits into 5-chunks;
+    # first 5-chunk partially succeeds (2 clean, 1 unsafe raw LaTeX, 1 unbalanced $),
+    # second 5-chunk fails -> retained as faithful stem_image crops.
+    questions = []
+    for i in range(25):
+        questions.append({
+            "num": 1 if i < 2 else i + 1,
+            "q": "",
+            "rawStemText": f"Q{i} \uf024",
+            "stem_image": f"data:image/png;base64,S{i}",
+            "image": f"data:image/png;base64,S{i}",
+            "visualFallbackStem": f"data:image/png;base64,S{i}",
+            "opts": ["1", "2", "3", "4"],
+            "flags": {"info": [], "review": []},
+            "content_blocks": [{"type": "IMAGE", "value": f"data:image/png;base64,S{i}"}],
+            "mathStatus": "katex",
+            "uncertainty": {"level": "CRITICAL", "needsVisualFallback": True,
+                            "signals": [{"code": "unmapped_pua_glyph", "severity": "CRITICAL"}]},
+        })
+
+    seen_batches = []
+
+    def _fake_vision(prompt, uris, api_key, model, timeout=45.0):
+        seen_batches.append(len(uris))
+        if len(uris) == 20:
+            return None  # force 20-batch split into 5-chunks
+        if len(uris) == 5 and "i0_q1_stem" in prompt:
+            return {
+                "results": {
+                    "i0_q1_stem": {"has_diagram": False, "text": "1A. Clean $x^2$"},
+                    "i1_q1_stem": {"has_diagram": False, "text": "1B. Clean $y^2$"},
+                    "i2_q3_stem": {"has_diagram": False, "text": r"3. Raw \frac{1}{2} outside"},
+                    "i3_q4_stem": {"has_diagram": False, "text": "4. Unbalanced $x"},
+                }
+            }
+        return None
+
+    monkeypatch.setattr(mineru_app, "_gemini_call_vision", _fake_vision)
+    mineru_app._gemini_transcribe_crops(questions, "k", "gemini-flash-latest")
+
+    assert seen_batches[0] == 20
+    assert 5 in seen_batches
+    # Duplicate num=1 items mapped independently to i0 and i1
+    assert questions[0]["q"] == "1A. Clean $x^2$" and questions[0]["stem_image"] is None
+    assert questions[0]["originalStemCrop"] == "data:image/png;base64,S0"
+    assert questions[1]["q"] == "1B. Clean $y^2$" and questions[1]["stem_image"] is None
+    assert questions[0]["uncertainty"]["level"] == "CRITICAL"
+    assert any(s["code"] == "ai_transcribed_stem" for s in questions[0]["uncertainty"]["signals"])
+    # Unsafe & failed items retain faithful stem_image + CRITICAL
+    for idx in (2, 3, 5, 19, 20):
+        assert questions[idx]["q"] == ""
+        assert questions[idx]["stem_image"] == f"data:image/png;base64,S{idx}"
+        assert questions[idx]["uncertainty"]["level"] == "CRITICAL"

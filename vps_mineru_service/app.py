@@ -423,13 +423,86 @@ def _geometry_question_to_serverworld(gq: Dict[str, Any], out_dir: Path) -> Dict
     return q_obj
 
 
+def _repair_latex_json_escapes(raw: str) -> str:
+    """Escape non-JSON LaTeX backslashes inside JSON strings while preserving all valid JSON escapes."""
+    out: List[str] = []
+    in_str = False
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if not in_str:
+            out.append(ch)
+            if ch == '"':
+                in_str = True
+            i += 1
+            continue
+        if ch == '"':
+            out.append(ch)
+            in_str = False
+            i += 1
+            continue
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        if i + 1 >= n:
+            out.append("\\\\")
+            i += 1
+            continue
+        nxt = raw[i + 1]
+        if nxt in ('\\', '"', '/', 'b', 'f', 'n', 'r', 't'):
+            out.append(ch + nxt)
+            i += 2
+        elif nxt == 'u':
+            hex_part = raw[i + 2:i + 6]
+            if len(hex_part) == 4 and all(c in "0123456789abcdefABCDEF" for c in hex_part):
+                out.append(raw[i:i + 6])
+                i += 6
+            else:
+                out.append("\\\\u")
+                i += 2
+        else:
+            out.append("\\\\" + nxt)
+            i += 2
+    return "".join(out)
+
+
+def _has_ambiguous_control_escape(text: str) -> bool:
+    """Detect control characters likely produced by unescaped LaTeX (\\b, \\f, \\r, \\t, or \\n in math/commands)."""
+    if re.search(r"[\x08\x0c]|\r(?!\n)", text):
+        return True
+    if re.search(r"\$\$?[^$]*[\t\n][a-zA-Z][^$]*\$\$?", text):
+        return True
+    if re.search(r"(?<![a-zA-Z])\n(?:u(?![a-zA-Z])|eq(?![a-zA-Z])|abla(?![a-zA-Z])|ot(?![a-zA-Z])|eg(?![a-zA-Z]))", text):
+        return True
+    return False
+
+
+def _parse_gemini_json(text_out: str) -> Optional[Dict[str, Any]]:
+    cleaned = (text_out or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.I).strip()
+    if not cleaned:
+        return None
+    try:
+        parsed = json.loads(cleaned)
+        return parsed if isinstance(parsed, dict) else None
+    except json.JSONDecodeError:
+        try:
+            repaired_parsed = json.loads(_repair_latex_json_escapes(cleaned))
+            return repaired_parsed if isinstance(repaired_parsed, dict) else None
+        except json.JSONDecodeError:
+            return None
+
+
 def _is_clean_katex_text(text: str) -> bool:
     if not text or not text.strip():
         return False
     if geometry_parser.has_pua_or_replacement(text):
         return False
-    # Remove valid $$...$$ and $...$ blocks, then ensure no stray $ or raw \cmd remains outside.
-    stripped = re.sub(r"\$\$[\s\S]+?\$\$", " ", text)
+    # Remove valid single-line $$...$$ and $...$ blocks, then ensure no stray $ or raw \cmd remains outside.
+    stripped = re.sub(r"\$\$[^$\n]+?\$\$", " ", text)
     stripped = re.sub(r"(?<!\\)\$[^$\n]+?(?<!\\)\$", " ", stripped)
     if "$" in stripped.replace(r"\$", ""):
         return False
@@ -496,11 +569,7 @@ def _gemini_call_vision(
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
                     body = json.loads(resp.read().decode("utf-8"))
                 text_out = body["candidates"][0]["content"]["parts"][0]["text"]
-                try:
-                    return json.loads(text_out)
-                except json.JSONDecodeError:
-                    repaired = re.sub(r'(?<!\\)\\(?![\\"/bfnrtu])', r'\\\\', text_out)
-                    return json.loads(repaired)
+                return _parse_gemini_json(text_out)
             except urllib.error.HTTPError as exc:
                 if exc.code in (429, 503) and attempt == 0:
                     time.sleep(2.0)
@@ -519,18 +588,18 @@ def _gemini_transcribe_crops(
     model: str,
 ) -> None:
     items: List[Dict[str, Any]] = []
-    for q in sw_questions:
+    for q_idx, q in enumerate(sw_questions):
         num = q.get("num")
         stem_uri = q.get("stem_image")
         raw_stem = q.get("rawStemText") or q.get("q") or ""
         has_fig_ref = bool(re.search(r"\b(?:figure|graph|diagram|circuit)\b", raw_stem, re.I))
         has_fig_flag = "figure_boundary_review" in (q.get("flags", {}).get("review") or [])
         if stem_uri and not has_fig_ref and not has_fig_flag:
-            items.append({"id": f"q{num}_stem", "kind": "stem", "q": q, "uri": stem_uri})
+            items.append({"id": f"i{q_idx}_q{num}_stem", "kind": "stem", "q": q, "uri": stem_uri})
         opt_imgs = q.get("optionImages") or []
         for idx, uri in enumerate(opt_imgs):
             if uri:
-                items.append({"id": f"q{num}_opt{idx}", "kind": "opt", "q": q, "opt_idx": idx, "uri": uri})
+                items.append({"id": f"i{q_idx}_q{num}_opt{idx}", "kind": "opt", "q": q, "opt_idx": idx, "uri": uri})
 
     if not items:
         return
@@ -554,41 +623,71 @@ def _gemini_transcribe_crops(
             entry = results.get(it["id"])
             if not isinstance(entry, dict) or entry.get("has_diagram"):
                 continue
+            q = it["q"]
             txt = str(entry.get("text") or "").strip()
+            if _has_ambiguous_control_escape(txt):
+                sigs = list(q["uncertainty"]["signals"])
+                if not any(s.get("code") == "ambiguous_json_escape" for s in sigs):
+                    sigs.append({
+                        "severity": "CRITICAL",
+                        "code": "ambiguous_json_escape",
+                        "message": "Ambiguous LaTeX/JSON escape in AI transcription; kept original crop",
+                        "target": "stem" if it["kind"] == "stem" else "options",
+                    })
+                q["uncertainty"]["signals"] = sigs
+                q["uncertainty"]["level"] = "CRITICAL"
+                q["uncertainty"]["needsVisualFallback"] = True
+                continue
             if not _is_clean_katex_text(txt) or txt == "IMAGE_ONLY":
                 continue
-            q = it["q"]
             if it["kind"] == "stem":
+                q["originalStemCrop"] = q.get("stem_image")
                 q["q"] = txt
                 q["stem_image"] = None
                 q.pop("image", None)
                 q.pop("visualFallbackStem", None)
-                q.pop("rawStemText", None)
                 q["content_blocks"] = [{"type": "MATH" if "$" in txt else "TEXT", "value": txt}]
                 if "$" in txt:
                     q["mathStatus"] = "katex"
-                sigs = [s for s in q["uncertainty"]["signals"] if s.get("code") != "unmapped_pua_glyph"]
+                q["review_status"] = "needs_review"
+                sigs = list(q["uncertainty"]["signals"])
+                if not any(s.get("code") == "ai_transcribed_stem" for s in sigs):
+                    sigs.append({
+                        "severity": "WARNING",
+                        "code": "ai_transcribed_stem",
+                        "message": "AI-transcribed from PDF crop; verify math against original crop",
+                        "target": "stem",
+                    })
                 q["uncertainty"]["signals"] = sigs
                 crit = any(s.get("severity") == "CRITICAL" for s in sigs)
-                warn = any(s.get("severity") == "WARNING" for s in sigs)
-                q["uncertainty"]["level"] = "CRITICAL" if crit else ("WARNING" if warn else "OK")
-                q["uncertainty"]["needsVisualFallback"] = bool(crit or warn or any(q.get("optionImages") or []))
+                q["uncertainty"]["level"] = "CRITICAL" if crit else "WARNING"
+                q["uncertainty"]["needsVisualFallback"] = bool(crit or any(q.get("optionImages") or []))
             else:
                 opt_idx = it["opt_idx"]
-                q["opts"][opt_idx] = txt
                 opt_imgs = q.get("optionImages") or []
+                if "originalOptionCrops" not in q and any(opt_imgs):
+                    q["originalOptionCrops"] = list(opt_imgs)
+                if 0 <= opt_idx < len(q.get("opts") or []):
+                    q["opts"][opt_idx] = txt
                 if opt_idx < len(opt_imgs):
                     opt_imgs[opt_idx] = ""
                 if "$" in txt:
                     q["mathStatus"] = "katex"
+                q["review_status"] = "needs_review"
+                sigs = list(q["uncertainty"]["signals"])
+                if not any(s.get("code") == "ai_transcribed_options" for s in sigs):
+                    sigs.append({
+                        "severity": "WARNING",
+                        "code": "ai_transcribed_options",
+                        "message": "AI-transcribed option(s) from PDF crop; verify against original crops",
+                        "target": "options",
+                    })
                 if not any(opt_imgs):
                     q.pop("optionImages", None)
-                    sigs = [s for s in q["uncertainty"]["signals"] if s.get("code") != "verify_charge_position"]
-                    q["uncertainty"]["signals"] = sigs
-                    crit = any(s.get("severity") == "CRITICAL" for s in sigs)
-                    warn = any(s.get("severity") == "WARNING" for s in sigs)
-                    q["uncertainty"]["level"] = "CRITICAL" if crit else ("WARNING" if warn else "OK")
-                    q["uncertainty"]["needsVisualFallback"] = bool(crit or warn or q.get("stem_image"))
+                q["uncertainty"]["signals"] = sigs
+                crit = any(s.get("severity") == "CRITICAL" for s in sigs)
+                q["uncertainty"]["level"] = "CRITICAL" if crit else "WARNING"
+                q["uncertainty"]["needsVisualFallback"] = bool(crit or q.get("stem_image"))
 
     batch_size = 20
     for start in range(0, len(items), batch_size):

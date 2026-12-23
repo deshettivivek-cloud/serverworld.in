@@ -822,7 +822,7 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
       </div>
       <label style="font-size:12px;font-weight:600">Question Text (Supports LaTeX <code>$...$</code> / <code>$$\ce{...}$$</code> — optional if image attached)</label>
       <textarea id="eqText" rows="3" oninput="updateEqLivePreview()"></textarea>
-      <details id="eqRawStem" hidden><summary>Unmapped PDF glyphs — verify against the original crop</summary><pre style="white-space:pre-wrap" id="eqRawStemText"></pre></details>
+      <details id="eqRawStem" hidden><summary>Original PDF glyphs &amp; crops — verify AI text against source</summary><pre style="white-space:pre-wrap" id="eqRawStemText"></pre><div id="eqOriginalCropBox" style="margin-top:8px"></div></details>
       <div id="eqBlankAnsBox" style="display:none;margin:6px 0;padding:8px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:6px">
         <label style="font-size:12px;font-weight:700;color:#0369a1">Expected Word / Text Answer(s) (comma-separated variants)</label>
         <input id="eqCorrectText" placeholder="e.g., Newton or Newton, Sir Isaac Newton">
@@ -5801,6 +5801,12 @@ function mapAiQuestionToServerWorld(aiQ, idx) {
     }
   }
   if (aiQ.rawStemText) qObj.rawStemText = aiQ.rawStemText;
+  if (typeof aiQ.originalStemCrop === 'string' && aiQ.originalStemCrop.trim()) {
+    qObj.originalStemCrop = aiQ.originalStemCrop.trim();
+  }
+  if (Array.isArray(aiQ.originalOptionCrops) && aiQ.originalOptionCrops.some(Boolean)) {
+    qObj.originalOptionCrops = aiQ.originalOptionCrops.map(o => (typeof o === 'string' ? o.trim() : ''));
+  }
   if (Array.isArray(aiQ && aiQ.visualFallbackBlocks) && aiQ.visualFallbackBlocks.length) {
     qObj.visualFallbackBlocks = aiQ.visualFallbackBlocks;
   }
@@ -7061,8 +7067,23 @@ function openEditQModal(examId, qIdx){
     document.getElementById('eqCorrectText').value = q.correct_text || '';
   }
   document.getElementById('eqText').value = q.q || '';
-  document.getElementById('eqRawStem').hidden = !q.rawStemText;
+  const origOptCrops = Array.isArray(q.originalOptionCrops) ? q.originalOptionCrops : [];
+  const hasOrigCrops = !!(q.originalStemCrop || origOptCrops.some(Boolean));
+  document.getElementById('eqRawStem').hidden = !(q.rawStemText || hasOrigCrops);
   document.getElementById('eqRawStemText').textContent = q.rawStemText || '';
+  const cropBoxEl = document.getElementById('eqOriginalCropBox');
+  if (cropBoxEl) {
+    let cropHtml = '';
+    if (q.originalStemCrop) {
+      cropHtml += `<div style="margin:6px 0"><div style="font-size:11px;font-weight:700;color:#475569">Original Stem Crop:</div><img src="${escapeHtml(q.originalStemCrop)}" style="max-width:100%;border:1px solid #cbd5e1;border-radius:4px;background:#fff"></div>`;
+    }
+    if (origOptCrops.some(Boolean)) {
+      cropHtml += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px">'
+        + origOptCrops.map((u, idx) => u ? `<div><div style="font-size:11px;font-weight:700;color:#475569">Original Opt ${idx + 1}:</div><img src="${escapeHtml(u)}" style="max-width:100%;border:1px solid #cbd5e1;border-radius:4px;background:#fff"></div>` : '').join('')
+        + '</div>';
+    }
+    cropBoxEl.innerHTML = cropHtml;
+  }
   document.getElementById('eqPassage').value = q.passage || '';
   document.getElementById('eqOptA').value = (q.opts && q.opts[0]) || '';
   document.getElementById('eqOptB').value = (q.opts && q.opts[1]) || '';
