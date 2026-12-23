@@ -208,13 +208,21 @@ def test_low_memory_with_server_running_stops_and_recovers(monkeypatch):
 def test_gemini_transcribe_crops_converts_pua_and_preserves_diagrams(monkeypatch):
     calls = []
 
-    def _fake_vision(prompt, uris, api_key, model, timeout=25.0):
-        calls.append((len(uris), prompt[:20]))
-        if "exam question image" in prompt:
-            return {"has_diagram": False, "text": r"1. Let $\alpha + \beta = 5$."}
-        if len(uris) == 4 and uris[0].endswith("CHEM"):
-            return {"options": ["IMAGE_ONLY", "IMAGE_ONLY", "IMAGE_ONLY", "IMAGE_ONLY"]}
-        return {"options": [r"$\frac{1}{2}$", "1", "2", "3"]}
+    def _fake_vision(prompt, uris, api_key, model, timeout=45.0):
+        calls.append(len(uris))
+        return {
+            "results": {
+                "q1_stem": {"has_diagram": False, "text": r"1. Let $\alpha + \beta = 5$."},
+                "q1_opt0": {"has_diagram": False, "text": r"$\frac{1}{2}$"},
+                "q1_opt1": {"has_diagram": False, "text": "1"},
+                "q1_opt2": {"has_diagram": False, "text": "2"},
+                "q1_opt3": {"has_diagram": False, "text": "3"},
+                "q60_opt0": {"has_diagram": True, "text": ""},
+                "q60_opt1": {"has_diagram": True, "text": ""},
+                "q60_opt2": {"has_diagram": True, "text": ""},
+                "q60_opt3": {"has_diagram": True, "text": ""},
+            }
+        }
 
     monkeypatch.setattr(mineru_app, "_gemini_call_vision", _fake_vision)
 
