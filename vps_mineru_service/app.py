@@ -428,8 +428,30 @@ def _is_clean_katex_text(text: str) -> bool:
         return False
     if geometry_parser.has_pua_or_replacement(text):
         return False
-    if text.count("$") % 2 != 0:
+    # Remove valid $$...$$ and $...$ blocks, then ensure no stray $ or raw \cmd remains outside.
+    stripped = re.sub(r"\$\$[\s\S]+?\$\$", " ", text)
+    stripped = re.sub(r"(?<!\\)\$[^$\n]+?(?<!\\)\$", " ", stripped)
+    if "$" in stripped.replace(r"\$", ""):
         return False
+    if re.search(r"\\[a-zA-Z]{2,}", stripped):
+        return False
+    for m in re.finditer(r"\$\$?([\s\S]+?)\$\$?", text):
+        expr = m.group(1)
+        bal = 0
+        i = 0
+        while i < len(expr):
+            if expr[i] == "\\":
+                i += 2
+                continue
+            if expr[i] == "{":
+                bal += 1
+            elif expr[i] == "}":
+                bal -= 1
+                if bal < 0:
+                    return False
+            i += 1
+        if bal != 0:
+            return False
     return True
 
 
