@@ -248,7 +248,7 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
                 </label>
               </div>
             </div>
-            <input type="file" id="ceFileInput" accept=".pdf,.csv,.txt,.xlsx,.xls" onchange="handleCeFilePick(this)" style="font-size:12px;padding:6px;border:1px dashed #cbd5e1;border-radius:6px;width:100%;background:#f8fafc">
+            <input type="file" id="ceFileInput" accept=".pdf,.zip,.json,.csv,.txt,.xlsx,.xls" onchange="handleCeFilePick(this)" style="font-size:12px;padding:6px;border:1px dashed #cbd5e1;border-radius:6px;width:100%;background:#f8fafc">
             <div id="ceFileStatus" style="display:none;margin-top:4px;font-size:12px;font-weight:700"></div>
             <div id="ceExtractedImagesBar" style="display:none;margin-top:6px;gap:8px;flex-wrap:wrap;padding:8px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:6px"></div>
           </div>
@@ -294,7 +294,7 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
               </label>
             </div>
           </div>
-          <input type="file" id="importQuestionsFileInput" accept=".pdf,.csv,.txt,.xlsx,.xls" onchange="handleQuestionFilePick(this)" style="font-size:12px;padding:6px;border:1px dashed #cbd5e1;border-radius:6px;width:100%;background:#f8fafc">
+          <input type="file" id="importQuestionsFileInput" accept=".pdf,.zip,.json,.csv,.txt,.xlsx,.xls" onchange="handleQuestionFilePick(this)" style="font-size:12px;padding:6px;border:1px dashed #cbd5e1;border-radius:6px;width:100%;background:#f8fafc">
           <div id="importFileStatus" style="display:none;margin-top:4px;font-size:12px;font-weight:700"></div>
           <div id="importExtractedImagesBar" style="display:none;margin-top:6px;gap:8px;flex-wrap:wrap;padding:8px;background:#f5f3ff;border:1px solid #ddd6fe;border-radius:6px"></div>
           <label style="font-size:12px;font-weight:600;margin-top:6px">Or Paste Questions (CSV / Pipe-Separated or Numbered):</label>
@@ -6057,6 +6057,193 @@ function formatAiEngineStatusNote(aiSummary) {
   return ' (' + (aiSummary.parser || 'PDF extraction') + (aiSummary.model ? ' · ' + aiSummary.model : '') + ' — marked Needs Review)';
 }
 
+async function readZipEntries(arrayBuffer) {
+  const bytes = new Uint8Array(arrayBuffer);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let eocdOffset = -1;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+    if (view.getUint32(i, true) === 0x06054b50) { eocdOffset = i; break; }
+  }
+  if (eocdOffset < 0) throw new Error('Invalid ZIP archive (missing central directory).');
+  const cdSize = view.getUint32(eocdOffset + 12, true);
+  const cdOffset = view.getUint32(eocdOffset + 16, true);
+  const decoder = new TextDecoder('utf-8');
+  const entries = new Map();
+  let ptr = cdOffset;
+  const cdEnd = Math.min(bytes.length, cdOffset + cdSize);
+  while (ptr + 46 <= cdEnd && view.getUint32(ptr, true) === 0x02014b50) {
+    const method = view.getUint16(ptr + 10, true);
+    const compSize = view.getUint32(ptr + 20, true);
+    const nameLen = view.getUint16(ptr + 28, true);
+    const extraLen = view.getUint16(ptr + 30, true);
+    const commentLen = view.getUint16(ptr + 32, true);
+    const localOffset = view.getUint32(ptr + 42, true);
+    const rawName = decoder.decode(bytes.subarray(ptr + 46, ptr + 46 + nameLen)).replace(/\\/g, '/');
+    ptr += 46 + nameLen + extraLen + commentLen;
+    if (rawName.endsWith('/') || view.getUint32(localOffset, true) !== 0x04034b50) continue;
+    const lNameLen = view.getUint16(localOffset + 26, true);
+    const lExtraLen = view.getUint16(localOffset + 28, true);
+    const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+    const compressed = bytes.subarray(dataStart, dataStart + compSize);
+    let data;
+    if (method === 0) {
+      data = compressed.slice();
+    } else if (method === 8) {
+      if (typeof DecompressionStream === 'function') {
+        const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+        data = new Uint8Array(await new Response(stream).arrayBuffer());
+      } else if (typeof require === 'function') {
+        data = new Uint8Array(require('node:zlib').inflateRawSync(compressed));
+      } else {
+        throw new Error('Deflate decompression is not supported in this browser.');
+      }
+    } else {
+      throw new Error(`Unsupported ZIP compression method (${method}) for ${rawName}.`);
+    }
+    entries.set(rawName, data);
+  }
+  return entries;
+}
+
+function uint8ToDataUri(bytes, filename) {
+  const ext = (filename.split('.').pop() || '').toLowerCase();
+  const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg'
+    : ext === 'webp' ? 'image/webp'
+    : ext === 'gif' ? 'image/gif'
+    : ext === 'svg' ? 'image/svg+xml'
+    : 'image/png';
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return `data:${mime};base64,${btoa(bin)}`;
+}
+
+function parseCsvRows(text) {
+  const rows = [];
+  let row = [], cell = '', inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; }
+      else if (ch === '"') inQuotes = false;
+      else cell += ch;
+    } else {
+      if (ch === '"') inQuotes = true;
+      else if (ch === ',') { row.push(cell); cell = ''; }
+      else if (ch === '\r') { /* skip */ }
+      else if (ch === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
+      else cell += ch;
+    }
+  }
+  if (cell.length > 0 || row.length > 0) { row.push(cell); rows.push(row); }
+  return rows.filter(r => r.some(c => String(c || '').trim() !== ''));
+}
+
+async function parseBundleFile(file) {
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  let rawQuestions = null;
+  let zipEntries = null;
+  let basePrefix = '';
+
+  if (ext === 'json') {
+    const parsed = JSON.parse(await file.text());
+    rawQuestions = Array.isArray(parsed) ? parsed : (Array.isArray(parsed && parsed.questions) ? parsed.questions : null);
+    if (!rawQuestions) throw new Error('JSON file must be an array of questions or { "questions": [...] }.');
+  } else if (ext === 'zip') {
+    zipEntries = await readZipEntries(await file.arrayBuffer());
+    const keys = [...zipEntries.keys()].filter(k => !k.startsWith('__MACOSX/'));
+    const jsonKey = keys.find(k => /(^|\/)questions\.json$/i.test(k)) || keys.find(k => /\.json$/i.test(k));
+    const csvKey = keys.find(k => /(^|\/)questions\.csv$/i.test(k)) || keys.find(k => /\.csv$/i.test(k));
+    const decoder = new TextDecoder('utf-8');
+    if (jsonKey) {
+      basePrefix = jsonKey.includes('/') ? jsonKey.slice(0, jsonKey.lastIndexOf('/') + 1) : '';
+      const parsed = JSON.parse(decoder.decode(zipEntries.get(jsonKey)));
+      rawQuestions = Array.isArray(parsed) ? parsed : (Array.isArray(parsed && parsed.questions) ? parsed.questions : null);
+      if (!rawQuestions) throw new Error(`${jsonKey} must contain an array of questions or { "questions": [...] }.`);
+    } else if (csvKey) {
+      basePrefix = csvKey.includes('/') ? csvKey.slice(0, csvKey.lastIndexOf('/') + 1) : '';
+      const rows = parseCsvRows(decoder.decode(zipEntries.get(csvKey)));
+      if (rows.length < 2) throw new Error(`${csvKey} has no question rows.`);
+      const hdr = rows[0].map(h => String(h || '').trim().toLowerCase());
+      const col = (name) => hdr.indexOf(name);
+      rawQuestions = rows.slice(1).map((r, idx) => {
+        const get = (...names) => {
+          for (const n of names) { const i = col(n); if (i >= 0 && r[i] !== undefined) return String(r[i]).trim(); }
+          return '';
+        };
+        const ansRaw = get('ans', 'answer');
+        const ansNum = ansRaw === '' ? null : Number(ansRaw);
+        const item = {
+          num: Number(get('num', 'number')) || (idx + 1),
+          topic: get('topic', 'section') || 'General',
+          section: get('section', 'topic') || '',
+          q: get('q', 'question', 'stem'),
+          opts: [get('opt1', 'a', 'option1'), get('opt2', 'b', 'option2'), get('opt3', 'c', 'option3'), get('opt4', 'd', 'option4')],
+          ans: Number.isFinite(ansNum) ? (col('ans') >= 0 ? ansNum : ansNum - 1) : 0,
+          marks: Number(get('marks')) || 1,
+          explanation: get('explanation', 'expl'),
+        };
+        const img = get('image', 'figure_image', 'stem_image');
+        if (img) item.image = img;
+        if (get('stem_image')) item.stem_image = get('stem_image');
+        if (get('rawstemtext', 'raw_stem_text')) item.rawStemText = get('rawstemtext', 'raw_stem_text');
+        const oImgs = [get('opt1_image'), get('opt2_image'), get('opt3_image'), get('opt4_image')];
+        if (oImgs.some(Boolean)) item.optionImages = oImgs;
+        return item;
+      });
+    } else {
+      throw new Error('ZIP bundle must contain questions.json or questions.csv.');
+    }
+  } else {
+    throw new Error(`Unsupported bundle extension: .${ext}`);
+  }
+
+  const resolveImg = (ref) => {
+    if (!ref || typeof ref !== 'string') return ref;
+    const clean = ref.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!clean || clean.startsWith('data:') || /^https?:\/\//i.test(clean) || !zipEntries) return clean;
+    const candidates = [basePrefix + clean, clean];
+    for (const cand of candidates) {
+      if (zipEntries.has(cand)) return uint8ToDataUri(zipEntries.get(cand), cand);
+    }
+    const lower = clean.toLowerCase();
+    for (const [k, v] of zipEntries.entries()) {
+      if (k.toLowerCase() === (basePrefix + lower) || k.toLowerCase() === lower || k.toLowerCase().endsWith('/' + lower)) {
+        return uint8ToDataUri(v, k);
+      }
+    }
+    return ref;
+  };
+
+  const questions = rawQuestions.map((rq, idx) => {
+    const clone = { ...rq };
+    if (clone.image) clone.image = resolveImg(clone.image);
+    if (clone.stem_image) clone.stem_image = resolveImg(clone.stem_image);
+    if (clone.figure_image) clone.figure_image = resolveImg(clone.figure_image);
+    if (clone.visualFallbackStem) clone.visualFallbackStem = resolveImg(clone.visualFallbackStem);
+    if (Array.isArray(clone.optionImages)) clone.optionImages = clone.optionImages.map(resolveImg);
+    if (Array.isArray(clone.content_blocks)) {
+      clone.content_blocks = clone.content_blocks.map(b => (b && b.type === 'IMAGE' && b.value) ? { ...b, value: resolveImg(b.value) } : b);
+    }
+    return mapAiQuestionToServerWorld(clone, idx);
+  });
+
+  const images = [];
+  for (const q of questions) {
+    if (q.stem_image) images.push({ dataUrl: q.stem_image, label: `Q${q.num} stem crop` });
+    else if (q.image) images.push({ dataUrl: q.image, label: `Q${q.num} figure` });
+    if (Array.isArray(q.optionImages)) {
+      q.optionImages.forEach((u, oi) => { if (u) images.push({ dataUrl: u, label: `Q${q.num} opt ${oi + 1}` }); });
+    }
+  }
+  const diagnosticReport = typeof generateExtractionDiagnosticReport === 'function'
+    ? generateExtractionDiagnosticReport(questions, [])
+    : [];
+  return { questions, images, diagnosticReport };
+}
+
 async function handleCeFilePick(input) {
   const file = input.files && input.files[0];
   if (!file) return;
@@ -6088,6 +6275,15 @@ async function handleCeFilePick(input) {
           : '');
       statusEl.style.color = (res.aiSummary || (res.ocrSummary && res.ocrSummary.failedPages.length)) ? '#b45309' : '#15803d';
       statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} image(s) from '${file.name}'${modeNote}.`;
+      renderExtractedImagesPreview(res.images, barEl, res.questions, 'ce');
+    } else if (ext === 'zip' || ext === 'json') {
+      const res = await parseBundleFile(file);
+      window.tempCeQuestions = res.questions;
+      window.tempCeImages = res.images;
+      window.lastDiagnosticReport = res.diagnosticReport || [];
+      document.getElementById('ceQuestionsText').value = formatQuestionsAsPipeText(res.questions);
+      statusEl.style.color = '#15803d';
+      statusEl.innerText = `✓ Loaded ${res.questions.length} question(s) & ${res.images.length} image(s) from '${file.name}'.`;
       renderExtractedImagesPreview(res.images, barEl, res.questions, 'ce');
     } else if (ext === 'xlsx' || ext === 'xls') {
       if (typeof XLSX !== 'undefined') {
@@ -6195,6 +6391,17 @@ async function handleQuestionFilePick(input){
             : '');
         statusEl.style.color = (res.aiSummary || (res.ocrSummary && res.ocrSummary.failedPages.length)) ? '#b45309' : '#15803d';
         statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} image(s) from '${file.name}'${modeNote}.`;
+      }
+      renderExtractedImagesPreview(res.images, barEl, res.questions, 'import');
+    } else if (ext === 'zip' || ext === 'json') {
+      const res = await parseBundleFile(file);
+      window.tempImportQuestions = res.questions;
+      window.tempImportImages = res.images;
+      window.lastDiagnosticReport = res.diagnosticReport || [];
+      document.getElementById('importQuestionsTextArea').value = formatQuestionsAsPipeText(res.questions);
+      if (statusEl) {
+        statusEl.style.color = '#7c3aed';
+        statusEl.innerText = `✓ Loaded ${res.questions.length} question(s) & ${res.images.length} image(s) from '${file.name}'.`;
       }
       renderExtractedImagesPreview(res.images, barEl, res.questions, 'import');
     } else if (ext === 'xlsx' || ext === 'xls') {
