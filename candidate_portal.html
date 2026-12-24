@@ -6254,6 +6254,10 @@ async function flushPendingResponses(tokenOverride){
           focusEvents: ServerWorldFocusEvents
         })
       });
+      const ct = (resp.headers && resp.headers.get && (resp.headers.get('content-type') || '').toLowerCase()) || '';
+      if (resp.status === 404 || resp.status === 405 || !ct.includes('application/json')) {
+        return { ok: false, phpUnavailable: true, flushed, remaining: readOfflineQueue(token).length };
+      }
       const data = await resp.json();
       if(data && data.expired){
         stopServerWorldHeartbeat();
@@ -6889,6 +6893,11 @@ async function executeFinalSubmit(){
       return;
     }
 
+    try {
+      const activeMeta = JSON.parse(sessionStorage.getItem('sw_active_attempt') || 'null');
+      if (activeMeta && activeMeta.backend === 'supabase') ServerWorldAttemptBackend = 'supabase';
+    } catch(e) {}
+
     if(ServerWorldAttemptBackend === 'supabase' && typeof dbCandidateSubmitAttempt === 'function' && ServerWorldCurrentExam){
       writeOfflineQueue(ServerWorldAttemptToken, []);
       ServerWorldInternalDialogActive = true;
@@ -6940,6 +6949,34 @@ async function executeFinalSubmit(){
       }
       const flushRes = await flushPendingResponses(ServerWorldAttemptToken);
       const remainingN = readOfflineQueue(ServerWorldAttemptToken).length;
+      if(flushRes && flushRes.phpUnavailable && typeof dbCandidateSubmitAttempt === 'function' && ServerWorldCurrentExam){
+        writeOfflineQueue(ServerWorldAttemptToken, []);
+        ServerWorldAttemptBackend = 'supabase';
+        const sbSub = await dbCandidateSubmitAttempt({
+          examId: ServerWorldCurrentExam.id,
+          attemptToken: ServerWorldAttemptToken,
+          answers: ServerWorldAnswers,
+          tabSwitchCount: ServerWorldTabSwitchCount,
+          fullscreenExitCount: ServerWorldFullscreenExitCount,
+          timeTakenSeconds: Math.max(1, Math.floor((Date.now() - ServerWorldExamStartTime) / 1000))
+        });
+        if(sbSub && sbSub.success){
+          sessionStorage.removeItem('sw_active_attempt');
+          ServerWorldAttemptToken = null;
+          ServerWorldAttemptBackend = 'php';
+          closeServerWorld();
+          await syncResults();
+          if(sbSub.visibility === 'hidden'){
+            alert('Your examination has been submitted successfully. Scores will be published after review by the administrator.');
+            switchTab('home');
+            return;
+          }
+          if(sbSub.result){
+            showResultDetail(sbSub.result);
+            return;
+          }
+        }
+      }
       if(!flushRes || !flushRes.ok || remainingN > 0){
         closeSubmitConfirmModal();
         updateSyncStatusPill('offline', remainingN);
@@ -7779,6 +7816,10 @@ async function checkActiveAttemptOnLoad(){
 
     let data = null;
     if(sessionData && sessionData.token){
+      if(sessionData.backend === 'supabase'){
+        ServerWorldAttemptBackend = 'supabase';
+        return;
+      }
       let resp = await fetch('exam_api.php?action=get_attempt&token=' + encodeURIComponent(sessionData.token));
       data = await resp.json();
       if(data && data.pauseState === 'LOCKED_RECOVERY'){
