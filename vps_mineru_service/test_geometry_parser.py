@@ -341,6 +341,16 @@ def test_parse_geometry_sample_pdf():
     assert q45["uncertainty"]["level"] == "OK"
     assert not any(q45.get("optionImages") or [])
     q45_fig = _decode_png(q45["image"])
+    assert q45["q"] == ("45. A force time graph for the motion of a body is as shown in figure. "
+                        "Change in linear momentum between 0 and 6s is")
+    with gp.pdfplumber.open(pdf_path) as sample:
+        src = sample.pages[5].to_image(resolution=gp.RENDER_DPI).original
+        assert q45_fig.convert("RGB") == src.crop((153, 638, 622, 815))
+        for n, y, width, height in [(43, 232, 390, 226), (46, 815, 1035, 151),
+                                    (48, 1109, 415, 205), (50, 1459, 500, 206)]:
+            actual = _decode_png(by_num[n]["image"]).crop((15, 0, width, height))
+            assert actual == src.crop((105, y, 90 + width, y + height)), n
+        assert not by_num[41].get("image")
     assert q45_fig.width >= 300 and q45_fig.height >= 100
     assert by_num[46]["rawStemText"].startswith("46. A bomb of mass 6 kg")
 
@@ -514,7 +524,18 @@ def test_parse_geometry_tspsc_fixture():
         assert not any(q.get("optionImages") or [])
         assert q["flags"]["review"] == []
     assert by_num[12]["opts"][1] == "B. R. Ambedkar"
-    for qnum in (3, 10, 17, 23, 24):
+    # The labeled valley is a separate embedded image below editable prose.
+    valley = by_num[24]
+    assert valley["q"] == "24. Identify the landform shown in the diagram."
+    assert not valley.get("visualFallbackStem")
+    with gp.pdfplumber.open(pdf_path) as pdf:
+        page = next(p for p in pdf.pages if "24. Identify the landform" in p.extract_text())
+        src = page.to_image(resolution=gp.RENDER_DPI)
+        import math
+        box = (int(212.8917 * src.scale), int(362.09765 * src.scale),
+               math.ceil(382.384 * src.scale), math.ceil(458.4756 * src.scale))
+        assert _decode_png(valley["image"]).convert("RGB") == src.original.crop(box)
+    for qnum in (3, 10, 17, 23):
         si = by_num[qnum].get("stem_image")
         assert isinstance(si, str) and si.startswith("data:image/png;base64,"), f"Q{qnum} missing stem_image"
 

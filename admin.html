@@ -230,7 +230,7 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
           </div>
           <div style="margin:8px 0">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px">
-              <label style="font-size:12px;font-weight:600;margin:0">Upload Question Paper File (PDF / Excel / CSV / TXT):</label>
+              <label style="font-size:12px;font-weight:600;margin:0">Upload Question Paper File (Word (.docx) / PDF / Excel / CSV / TXT):</label>
               <div style="display:flex;gap:8px;font-size:11.5px">
                 <a href="sample_questions.xlsx" download="sample_questions.xlsx" style="color:#15803d;font-weight:700;text-decoration:none">📊 Sample Excel (.xlsx)</a>
                 <a href="sample_questions.csv" download="sample_questions.csv" style="color:#0284c7;font-weight:700;text-decoration:none">📄 Sample CSV</a>
@@ -256,7 +256,11 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
                 </label>
               </div>
             </div>
-            <input type="file" id="ceFileInput" accept=".pdf,.zip,.json,.csv,.txt,.xlsx,.xls" onchange="handleCeFilePick(this)" style="font-size:12px;padding:6px;border:1px dashed #cbd5e1;border-radius:6px;width:100%;background:#f8fafc">
+<div style="margin:8px 0;font-size:12px;color:#475569">
+  <button type="button" class="btn btn-outline" style="font-size:12px;padding:5px 10px" onclick="const picker=document.getElementById('ceFileInput'); const formats=picker.accept; picker.accept='.docx'; try { picker.click(); } finally { picker.accept=formats; }">Import Word (.docx)</button>
+  Use numbered questions, A–D choices and an Answer key table. Word extraction runs automatically without the PDF engine.
+</div>
+            <input type="file" id="ceFileInput" accept=".docx,.pdf,.zip,.json,.csv,.txt,.xlsx,.xls" onchange="handleCeFilePick(this)" style="font-size:12px;padding:6px;border:1px dashed #cbd5e1;border-radius:6px;width:100%;background:#f8fafc">
             <div id="ceFileStatus" style="display:none;margin-top:4px;font-size:12px;font-weight:700"></div>
             <div id="ceExtractedImagesBar" style="display:none;margin-top:6px;gap:8px;flex-wrap:wrap;padding:8px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:6px"></div>
           </div>
@@ -269,14 +273,14 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
       <!-- 2. IMPORT QUESTIONS INTO EXISTING ASSESSMENT -->
       <div class="card" id="uploadFileCard">
         <h4 style="margin-top:0;color:#7c3aed">2. Import Questions into Existing Assessment</h4>
-        <p style="font-size:12px;color:#64748b;margin-bottom:12px">Upload PDF question paper (with automatic diagram extraction), Excel (.xlsx), CSV, or TXT.</p>
+        <p style="font-size:12px;color:#64748b;margin-bottom:12px">Word template (.docx), ZIP, PDF, Excel, CSV or TXT. Word files are converted locally.</p>
         <form onsubmit="handleImportQuestionsDirect(event)">
           <label style="font-size:12px;font-weight:600">Select Target Assessment</label>
           <select id="importTargetExamSelect" required>
             <!-- Populated dynamically -->
           </select>
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin:6px 0 4px">
-            <label style="font-size:12px;font-weight:600;margin:0">Select Question File (PDF, Excel, CSV, or TXT)</label>
+            <label style="font-size:12px;font-weight:600;margin:0">Select Question File (Word (.docx), PDF, Excel, CSV, or TXT)</label>
             <div style="display:flex;gap:8px;font-size:11.5px">
               <a href="sample_questions.xlsx" download="sample_questions.xlsx" style="color:#15803d;font-weight:700;text-decoration:none">📊 Sample Excel (.xlsx)</a>
               <a href="sample_questions.csv" download="sample_questions.csv" style="color:#0284c7;font-weight:700;text-decoration:none">📄 Sample CSV</a>
@@ -302,7 +306,11 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
               </label>
             </div>
           </div>
-          <input type="file" id="importQuestionsFileInput" accept=".pdf,.zip,.json,.csv,.txt,.xlsx,.xls" onchange="handleQuestionFilePick(this)" style="font-size:12px;padding:6px;border:1px dashed #cbd5e1;border-radius:6px;width:100%;background:#f8fafc">
+<div style="margin:8px 0;font-size:12px;color:#475569">
+  <button type="button" class="btn btn-outline" style="font-size:12px;padding:5px 10px" onclick="const picker=document.getElementById('importQuestionsFileInput'); const formats=picker.accept; picker.accept='.docx'; try { picker.click(); } finally { picker.accept=formats; }">Import Word (.docx)</button>
+  Use numbered questions, A–D choices and an Answer key table. Word extraction runs automatically without the PDF engine.
+</div>
+          <input type="file" id="importQuestionsFileInput" accept=".docx,.pdf,.zip,.json,.csv,.txt,.xlsx,.xls" onchange="handleQuestionFilePick(this)" style="font-size:12px;padding:6px;border:1px dashed #cbd5e1;border-radius:6px;width:100%;background:#f8fafc">
           <div id="importFileStatus" style="display:none;margin-top:4px;font-size:12px;font-weight:700"></div>
           <div id="importExtractedImagesBar" style="display:none;margin-top:6px;gap:8px;flex-wrap:wrap;padding:8px;background:#f5f3ff;border:1px solid #ddd6fe;border-radius:6px"></div>
           <label style="font-size:12px;font-weight:600;margin-top:6px">Or Paste Questions (CSV / Pipe-Separated or Numbered):</label>
@@ -942,7 +950,7 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
     <form onsubmit="handleImportQuestionsFromModal(event)">
       <input type="hidden" id="modalExamId">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px">
-        <label style="font-size:12px;font-weight:600;margin:0">Select Question File (PDF / Excel / CSV / TXT):</label>
+        <label style="font-size:12px;font-weight:600;margin:0">Select Question File (Word (.docx) / PDF / Excel / CSV / TXT):</label>
         <div style="display:flex;gap:8px;font-size:11.5px">
           <a href="sample_questions.xlsx" download="sample_questions.xlsx" style="color:#15803d;font-weight:700;text-decoration:none">📊 Sample Excel (.xlsx)</a>
           <a href="sample_questions.csv" download="sample_questions.csv" style="color:#0284c7;font-weight:700;text-decoration:none">📄 Sample CSV</a>
@@ -968,7 +976,11 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
           </label>
         </div>
       </div>
-      <input type="file" id="modalFileInput" accept=".pdf,.csv,.txt,.xlsx,.xls" onchange="handleModalFilePick(this)" style="font-size:12px;padding:6px;border:1px dashed #cbd5e1;border-radius:6px;width:100%;background:#f8fafc">
+<div style="margin:8px 0;font-size:12px;color:#475569">
+  <button type="button" class="btn btn-outline" style="font-size:12px;padding:5px 10px" onclick="const picker=document.getElementById('modalFileInput'); const formats=picker.accept; picker.accept='.docx'; try { picker.click(); } finally { picker.accept=formats; }">Import Word (.docx)</button>
+  Use numbered questions, A–D choices and an Answer key table. Word extraction runs automatically without the PDF engine.
+</div>
+      <input type="file" id="modalFileInput" accept=".docx,.pdf,.zip,.json,.csv,.txt,.xlsx,.xls" onchange="handleModalFilePick(this)" style="font-size:12px;padding:6px;border:1px dashed #cbd5e1;border-radius:6px;width:100%;background:#f8fafc">
       <div id="modalFileStatus" style="display:none;margin:4px 0;font-size:12px;font-weight:700"></div>
       <div id="modalExtractedImagesBar" style="display:none;margin:6px 0;padding:8px;background:#f5f3ff;border:1px solid #ddd6fe;border-radius:6px"></div>
       <label style="font-size:12px;font-weight:600;margin-top:6px">Or Paste Questions (Pipe-separated or Numbered):</label>
@@ -1246,6 +1258,7 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
 <script src="assets/katex/contrib/mhchem.min.js"></script>
 <script src="assets/katex/contrib/auto-render.min.js"></script>
 <script src="assets/sw_question_renderer.js"></script>
+<script src="assets/word_bundle.js"></script>
 <script src="assets/supabase/supabase.min.js"></script>
 <script src="supabase_client.js"></script>
 <script>
@@ -2084,6 +2097,7 @@ function renderExamsTable(){
 
 async function handleCreateExam(e){
   e.preventDefault();
+  if (document.getElementById('ceFileInput')?.wordPending) return alert('Finish the Word import or clear the file before saving.');
   const title = document.getElementById('ceTitle').value.trim();
   const testType = document.getElementById('ceTestType').value;
   let code = document.getElementById('ceAccessCode').value.trim().toUpperCase();
@@ -6086,7 +6100,7 @@ function formatAiEngineStatusNote(aiSummary) {
   return ' (' + (aiSummary.parser || 'PDF extraction') + (aiSummary.model ? ' · ' + aiSummary.model : '') + ' — marked Needs Review)';
 }
 
-async function readZipEntries(arrayBuffer) {
+async function readZipEntries(arrayBuffer, budget = Infinity) {
   const bytes = new Uint8Array(arrayBuffer);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let eocdOffset = -1;
@@ -6103,6 +6117,8 @@ async function readZipEntries(arrayBuffer) {
   while (ptr + 46 <= cdEnd && view.getUint32(ptr, true) === 0x02014b50) {
     const method = view.getUint16(ptr + 10, true);
     const compSize = view.getUint32(ptr + 20, true);
+    const expectedSize = view.getUint32(ptr + 24, true);
+    if (expectedSize > budget) throw new Error('Uncompressed document exceeds size limit.');
     const nameLen = view.getUint16(ptr + 28, true);
     const extraLen = view.getUint16(ptr + 30, true);
     const commentLen = view.getUint16(ptr + 32, true);
@@ -6120,7 +6136,22 @@ async function readZipEntries(arrayBuffer) {
     } else if (method === 8) {
       if (typeof DecompressionStream === 'function') {
         const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-        data = new Uint8Array(await new Response(stream).arrayBuffer());
+        if (Number.isFinite(budget)) {
+          const reader = stream.getReader();
+          data = new Uint8Array(expectedSize);
+          let used = 0;
+          while (true) {
+            const {value, done} = await reader.read();
+            if (done) break;
+            if (used + value.length > expectedSize) {
+              await reader.cancel();
+              throw new Error('Invalid Word entry size.');
+            }
+            data.set(value, used);
+            used += value.length;
+          }
+          if (used !== expectedSize) throw new Error('Truncated Word entry.');
+        } else data = new Uint8Array(await new Response(stream).arrayBuffer());
       } else if (typeof require === 'function') {
         data = new Uint8Array(require('node:zlib').inflateRawSync(compressed));
       } else {
@@ -6129,6 +6160,9 @@ async function readZipEntries(arrayBuffer) {
     } else {
       throw new Error(`Unsupported ZIP compression method (${method}) for ${rawName}.`);
     }
+    if (Number.isFinite(budget) && (data.length !== expectedSize || entries.has(rawName)))
+      throw new Error('Invalid or repeated Word entry.');
+    budget -= data.length;
     entries.set(rawName, data);
   }
   return entries;
@@ -6289,11 +6323,61 @@ async function parseBundleFile(file) {
   return { questions, images, diagnosticReport };
 }
 
+async function importWordPaper(input, file, mode, status, bar, textId, slot) {
+  input.wordPending = true;
+  const bundle = await window.convertWordBundle(file, {
+    onProgress: msg => {
+      if (input.files && input.files[0] === file && status) {
+        status.style.color = '#2563eb';
+        status.innerText = msg;
+      }
+    }
+  });
+  const result = await parseBundleFile(bundle.file);
+  if (input.files[0] !== file) return;
+  const qs = result.questions;
+  if (!qs.length) throw new Error('Word file contains no questions.');
+  window['temp' + slot + 'Questions'] = qs;
+  window['temp' + slot + 'Images'] = result.images;
+  window.lastPageTelemetry = [];
+  window.lastDiagnosticReport = result.diagnosticReport;
+  document.getElementById(textId).value = formatQuestionsAsPipeText(qs);
+  renderExtractedImagesPreview(result.images, bar, qs, mode);
+  const s = bundle.summary || {};
+  const criticalCount = (result.diagnosticReport || []).filter(r => r.level === 'CRITICAL').length;
+  const reviewCount = qs.filter(q => q.review_status !== 'verified').length;
+  status.style.color = '#15803d';
+  status.innerText =
+    `✓ Loaded ${s.totalQuestions ?? qs.length} questions, ${s.totalOptions ?? (qs.length * 4)} options, ` +
+    `${s.equationsConverted ?? bundle.equations} equations, ${s.diagramsExtracted ?? 0} diagrams, ` +
+    `${s.optionImagesExtracted ?? 0} option images (${result.images.length} total images). ` +
+    `Answers mapped: ${s.answersMapped ?? qs.length}/${qs.length}, Missing answers: ${s.missingAnswers ?? 0}, ` +
+    `Critical errors: ${criticalCount}, Questions requiring review: ${reviewCount}. `;
+  const link = document.createElement('a');
+  link.className = 'btn btn-outline';
+  link.style.cssText = 'display:inline-block;margin-left:6px;padding:2px 8px;font-size:11.5px;text-decoration:none';
+  link.textContent = 'Download Converted ZIP';
+  link.download = file.name.replace(/\.docx$/i, '.zip');
+  link.href = URL.createObjectURL(bundle.file);
+  status.appendChild(link);
+  input.wordPending = false;
+}
+
 async function handleCeFilePick(input) {
+  input.wordPending = false;
   const file = input.files && input.files[0];
   if (!file) return;
   const statusEl = document.getElementById('ceFileStatus');
   const barEl = document.getElementById('ceExtractedImagesBar');
+  const clearSlot = () => {
+    window.tempCeQuestions = null;
+    window.tempCeImages = [];
+    window.lastDiagnosticReport = [];
+    const ta = document.getElementById('ceQuestionsText');
+    if (ta) ta.value = '';
+    if (barEl) { barEl.innerHTML = ''; barEl.style.display = 'none'; }
+  };
+  clearSlot();
   const engineOpts = getExtractionEngineOptions('ce');
   statusEl.style.display = 'block';
   statusEl.style.color = '#2563eb';
@@ -6321,6 +6405,8 @@ async function handleCeFilePick(input) {
       statusEl.style.color = (res.aiSummary || (res.ocrSummary && res.ocrSummary.failedPages.length)) ? '#b45309' : '#15803d';
       statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} image(s) from '${file.name}'${modeNote}.`;
       renderExtractedImagesPreview(res.images, barEl, res.questions, 'ce');
+    } else if (ext === 'docx') {
+      await importWordPaper(input, file, 'ce', statusEl, barEl, 'ceQuestionsText', 'Ce');
     } else if (ext === 'zip' || ext === 'json') {
       const res = await parseBundleFile(file);
       window.tempCeQuestions = res.questions;
@@ -6357,6 +6443,8 @@ async function handleCeFilePick(input) {
       renderExtractedImagesPreview([], barEl, qs, 'ce');
     }
   } catch(err) {
+    input.wordPending = false;
+    clearSlot();
     statusEl.style.color = '#dc2626';
     statusEl.innerText = '❌ Failed to process file: ' + err.message;
   }
@@ -6403,10 +6491,20 @@ function deleteExam(idx){
 
 // IMPORT QUESTIONS FOR CARD 2
 async function handleQuestionFilePick(input){
+  input.wordPending = false;
   const file = input.files && input.files[0];
   if (!file) return;
   const statusEl = document.getElementById('importFileStatus');
   const barEl = document.getElementById('importExtractedImagesBar');
+  const clearSlot = () => {
+    window.tempImportQuestions = null;
+    window.tempImportImages = [];
+    window.lastDiagnosticReport = [];
+    const ta = document.getElementById('importQuestionsTextArea');
+    if (ta) ta.value = '';
+    if (barEl) { barEl.innerHTML = ''; barEl.style.display = 'none'; }
+  };
+  clearSlot();
   const engineOpts = getExtractionEngineOptions('import');
   if (statusEl) {
     statusEl.style.display = 'block';
@@ -6438,6 +6536,8 @@ async function handleQuestionFilePick(input){
         statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} image(s) from '${file.name}'${modeNote}.`;
       }
       renderExtractedImagesPreview(res.images, barEl, res.questions, 'import');
+    } else if (ext === 'docx') {
+      await importWordPaper(input, file, 'import', statusEl, barEl, 'importQuestionsTextArea', 'Import');
     } else if (ext === 'zip' || ext === 'json') {
       const res = await parseBundleFile(file);
       window.tempImportQuestions = res.questions;
@@ -6480,6 +6580,8 @@ async function handleQuestionFilePick(input){
       renderExtractedImagesPreview([], barEl, qs, 'import');
     }
   } catch(err) {
+    input.wordPending = false;
+    clearSlot();
     if (statusEl) {
       statusEl.style.color = '#dc2626';
       statusEl.innerText = '❌ Failed to process file: ' + err.message;
@@ -6488,6 +6590,10 @@ async function handleQuestionFilePick(input){
 }
 
 function handleImportQuestionsDirect(e){
+  if (document.getElementById('importQuestionsFileInput')?.wordPending) {
+    e.preventDefault();
+    return alert('Finish the Word import or clear the file before saving.');
+  }
   e.preventDefault();
   const examId = parseInt(document.getElementById('importTargetExamSelect').value);
   const text = document.getElementById('importQuestionsTextArea').value.trim();
@@ -6550,10 +6656,20 @@ function closeAddQuestionsModal(){
 }
 
 async function handleModalFilePick(input){
+  input.wordPending = false;
   const file = input.files && input.files[0];
   if (!file) return;
   const statusEl = document.getElementById('modalFileStatus');
   const barEl = document.getElementById('modalExtractedImagesBar');
+  const clearSlot = () => {
+    window.tempModalQuestions = null;
+    window.tempModalImages = [];
+    window.lastDiagnosticReport = [];
+    const ta = document.getElementById('modalQuestionsText');
+    if (ta) ta.value = '';
+    if (barEl) { barEl.innerHTML = ''; barEl.style.display = 'none'; }
+  };
+  clearSlot();
   const engineOpts = getExtractionEngineOptions('modal');
   if (statusEl) {
     statusEl.style.display = 'block';
@@ -6583,6 +6699,19 @@ async function handleModalFilePick(input){
             : '');
         statusEl.style.color = (res.aiSummary || (res.ocrSummary && res.ocrSummary.failedPages.length)) ? '#b45309' : '#15803d';
         statusEl.innerText = `✓ Extracted ${res.questions.length} question(s) & ${res.images.length} image(s) from '${file.name}'${modeNote}.`;
+      }
+      renderExtractedImagesPreview(res.images, barEl, res.questions, 'modal');
+    } else if (ext === 'docx') {
+      await importWordPaper(input, file, 'modal', statusEl, barEl, 'modalQuestionsText', 'Modal');
+    } else if (ext === 'zip' || ext === 'json') {
+      const res = await parseBundleFile(file);
+      window.tempModalQuestions = res.questions;
+      window.tempModalImages = res.images;
+      window.lastDiagnosticReport = res.diagnosticReport || [];
+      document.getElementById('modalQuestionsText').value = formatQuestionsAsPipeText(res.questions);
+      if (statusEl) {
+        statusEl.style.color = '#15803d';
+        statusEl.innerText = `✓ Loaded ${res.questions.length} question(s) & ${res.images.length} image(s) from '${file.name}'.`;
       }
       renderExtractedImagesPreview(res.images, barEl, res.questions, 'modal');
     } else if (ext === 'xlsx' || ext === 'xls') {
@@ -6616,6 +6745,8 @@ async function handleModalFilePick(input){
       renderExtractedImagesPreview([], barEl, qs, 'modal');
     }
   } catch(err) {
+    input.wordPending = false;
+    clearSlot();
     if (statusEl) {
       statusEl.style.color = '#dc2626';
       statusEl.innerText = '❌ Failed to process file: ' + err.message;
@@ -6624,6 +6755,10 @@ async function handleModalFilePick(input){
 }
 
 function handleImportQuestionsFromModal(e){
+  if (document.getElementById('modalFileInput')?.wordPending) {
+    e.preventDefault();
+    return alert('Finish the Word import or clear the file before saving.');
+  }
   e.preventDefault();
   const id = parseInt(document.getElementById('modalExamId').value);
   const text = document.getElementById('modalQuestionsText').value.trim();
