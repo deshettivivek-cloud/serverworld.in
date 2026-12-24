@@ -49,12 +49,22 @@ async function swInvokeEdge(fnName, body = {}, tokenKey = null) {
     });
     if (error) {
       const status = (error.context && error.context.status) || error.status || 0;
+      let errData = data;
+      if (!errData && error.context && typeof error.context.json === 'function') {
+        try { errData = await error.context.json(); } catch (parseErr) {}
+      }
       if (status === 401 || status === 403) {
         if (tokenKey && status === 401) swSetSessionToken(tokenKey, '');
-        return { success: false, unauthorized: true, status, error: (data && data.error) || error.message || 'Session expired or unauthorized.' };
+        return {
+          ...(errData && typeof errData === 'object' ? errData : {}),
+          success: false,
+          unauthorized: status === 401,
+          status,
+          error: (errData && errData.error) || error.message || 'Session expired or unauthorized.'
+        };
       }
-      if (data && typeof data.success === 'boolean') return data;
-      return { success: false, backendUnavailable: status === 404 || status === 0, status, error: error.message || 'Edge Function error.' };
+      if (errData && typeof errData.success === 'boolean') return errData;
+      return { success: false, backendUnavailable: status === 404 || status === 0, status, error: (errData && errData.error) || error.message || 'Edge Function error.' };
     }
     if (data && typeof data.success === 'boolean') {
       return data;
@@ -131,11 +141,22 @@ async function dbDeleteCourse(id) {
 }
 
 // ==================== EXAMS (Admin Edge Functions + Candidate Stripping) ====================
+function swNormalizeExamRow(ex) {
+  if (!ex || typeof ex !== 'object') return ex;
+  const copy = { ...ex };
+  if (!copy.testType && copy.test_type) copy.testType = copy.test_type;
+  if (copy.accessCode === undefined && copy.access_code !== undefined) copy.accessCode = copy.access_code || '';
+  if (copy.maxMarks === undefined && copy.max_marks !== undefined) copy.maxMarks = copy.max_marks;
+  if (copy.certificateThreshold === undefined && copy.certificate_threshold !== undefined) copy.certificateThreshold = copy.certificate_threshold;
+  if (!copy.paperType && copy.paper_type) copy.paperType = copy.paper_type;
+  return copy;
+}
+
 function swStripExamAnswers(exams) {
   if (!Array.isArray(exams)) return [];
   return exams.map(ex => {
     if (!ex || typeof ex !== 'object') return ex;
-    const copy = { ...ex };
+    const copy = swNormalizeExamRow(ex);
     if (Array.isArray(copy.questions)) {
       copy.questions = copy.questions.map(q => {
         if (!q || typeof q !== 'object') return q;
@@ -159,8 +180,9 @@ async function dbGetExams(options = {}) {
   }
   const res = await swInvokeEdge('admin-list-exams', {}, SW_ADMIN_TOKEN_KEY);
   if (res && res.success && Array.isArray(res.exams)) {
-    try { localStorage.setItem('sw_exams', JSON.stringify(res.exams)); } catch (lsErr) {}
-    return res.exams;
+    const norm = res.exams.map(swNormalizeExamRow);
+    try { localStorage.setItem('sw_exams', JSON.stringify(norm)); } catch (lsErr) {}
+    return norm;
   }
   return [];
 }

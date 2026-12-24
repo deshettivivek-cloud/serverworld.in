@@ -4219,7 +4219,7 @@ function loadMocks(){
   let liveCount = 0;
   let mockCount = 0;
   validExams.forEach(e => {
-    let tType = (e.testType || (e.accessCode === 'OPEN' ? 'mock' : 'live')).toLowerCase();
+    let tType = (e.testType || e.test_type || ((e.accessCode || e.access_code) === 'OPEN' ? 'mock' : 'live')).toLowerCase();
     if(tType === 'mock') mockCount++;
     else liveCount++;
   });
@@ -4290,7 +4290,7 @@ function loadMocks(){
   // Filter exams by Test Type (Live vs Mock)
   if(currentTestTypeFilter !== 'ALL'){
     filtered = filtered.filter(e => {
-      let tType = (e.testType || (e.accessCode === 'OPEN' ? 'mock' : 'live')).toLowerCase();
+      let tType = (e.testType || e.test_type || ((e.accessCode || e.access_code) === 'OPEN' ? 'mock' : 'live')).toLowerCase();
       return tType === currentTestTypeFilter;
     });
   }
@@ -5171,21 +5171,25 @@ window.SW_CANDIDATE_PORTAL = true;
 // SYNC LIBRARY
 async function syncExams(notify){
   try{
-    try{
-      let apiResp = await fetch('exam_api.php?action=list_exams&t=' + Date.now());
-      if(apiResp.ok){
-        let apiData = await apiResp.json();
-        if(apiData && apiData.success === true && Array.isArray(apiData.exams)){
-          let filtered = apiData.exams.filter(e => !((e.category || '').toUpperCase().includes('VI CLASS')) && (e.status || 'LIVE') === 'LIVE');
-          try { localStorage.setItem('sw_exams', JSON.stringify(filtered)); } catch(lsErr){}
-          exams = filtered;
-          renderHome();
-          loadMocks();
-          if(notify) alert('Synchronized ' + filtered.length + ' assessments.');
-          return;
+    const hasSbCandidate = typeof swGetSessionToken === 'function' && typeof SW_CANDIDATE_TOKEN_KEY !== 'undefined' && !!swGetSessionToken(SW_CANDIDATE_TOKEN_KEY);
+    const isStaticCloud = typeof window !== 'undefined' && window.location && !/^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname);
+    if(!(hasSbCandidate && isStaticCloud)){
+      try{
+        let apiResp = await fetch('exam_api.php?action=list_exams&t=' + Date.now());
+        if(apiResp.ok){
+          let apiData = await apiResp.json();
+          if(apiData && apiData.success === true && Array.isArray(apiData.exams)){
+            let filtered = apiData.exams.filter(e => !((e.category || '').toUpperCase().includes('VI CLASS')) && (e.status || 'LIVE') === 'LIVE');
+            try { localStorage.setItem('sw_exams', JSON.stringify(filtered)); } catch(lsErr){}
+            exams = filtered;
+            renderHome();
+            loadMocks();
+            if(notify) alert('Synchronized ' + filtered.length + ' assessments.');
+            return;
+          }
         }
-      }
-    }catch(apiErr){}
+      }catch(apiErr){}
+    }
     if(typeof dbCandidateListExams === 'function'){
       let sbRes = await dbCandidateListExams();
       if(sbRes && sbRes.success === true && Array.isArray(sbRes.exams)){
