@@ -215,7 +215,15 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
                 <option value="hidden">Hidden (Published Later by Admin)</option>
               </select>
             </div>
-            <div style="width:120px">
+            <div style="width:95px">
+              <label style="font-size:12px;font-weight:600">Correct (+)</label>
+              <input id="ceMarksPerCorrect" type="number" step="0.25" min="0" value="4" title="Marks awarded for each correct answer">
+            </div>
+            <div style="width:95px">
+              <label style="font-size:12px;font-weight:600">Wrong (-)</label>
+              <input id="ceNegMarks" type="number" step="0.25" min="0" value="1" title="Negative marks deducted for each wrong answer (0 = no negative marking)">
+            </div>
+            <div style="width:105px">
               <label style="font-size:12px;font-weight:600">Cert Min (%)</label>
               <input id="ceCertThreshold" type="number" value="85" min="1" max="100" title="Minimum percentage required for Certificate">
             </div>
@@ -877,9 +885,13 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
             <option value="3">Option D</option>
           </select>
         </div>
-        <div style="width:110px">
-          <label style="font-size:12px;font-weight:600">Marks</label>
-          <input type="number" step="0.25" id="eqMarks" required>
+        <div style="width:95px">
+          <label style="font-size:12px;font-weight:600">Correct (+)</label>
+          <input type="number" step="0.25" min="0" id="eqMarks" required>
+        </div>
+        <div style="width:95px">
+          <label style="font-size:12px;font-weight:600">Wrong (-)</label>
+          <input type="number" step="0.25" min="0" id="eqNegMarks" value="0">
         </div>
         <div style="width:160px">
           <label style="font-size:12px;font-weight:600">Verification Status</label>
@@ -2104,6 +2116,15 @@ async function handleCreateExam(e){
     parsedQuestions = parseQuestionsFromTextAndImages(rawQText, window.tempCeImages || []);
   }
 
+  const cePos = parseFloat((document.getElementById('ceMarksPerCorrect') || {}).value);
+  const ceNeg = parseFloat((document.getElementById('ceNegMarks') || {}).value);
+  if (Number.isFinite(cePos) && cePos >= 0) {
+    parsedQuestions.forEach(q => { q.marks = cePos; });
+  }
+  if (Number.isFinite(ceNeg) && ceNeg >= 0) {
+    parsedQuestions.forEach(q => { q.negative_marks = ceNeg; });
+  }
+
   const pubCheck = validateExamForPublication(parsedQuestions, window.lastPageTelemetry || []);
   if (!pubCheck.canPublish && !window.__swBypassPublishGuard) {
     alert(`Assessment saved as DRAFT (not published to students).\n\n${pubCheck.criticalIssues.length} CRITICAL issue(s)${pubCheck.criticalIssues.length ? ': ' + pubCheck.criticalIssues.slice(0, 12).join(', ') : ''}\n${pubCheck.reviewPending.length} question(s) not yet marked Verified\n\nOpening Question Manager so you can review and fix them before publishing LIVE.`);
@@ -2119,6 +2140,8 @@ async function handleCreateExam(e){
     maxMarks,
     result_visibility: vis,
     certificateThreshold: cert,
+    marksPerCorrect: Number.isFinite(cePos) && cePos >= 0 ? cePos : undefined,
+    negativeMarks: Number.isFinite(ceNeg) && ceNeg >= 0 ? ceNeg : undefined,
     single_attempt: (testType === 'live'),
     paperType: 'interactive',
     status: (!pubCheck.canPublish && !window.__swBypassPublishGuard) ? 'DRAFT' : 'LIVE',
@@ -6802,6 +6825,11 @@ function renderQmQuestionsList(ex){
       <span><b>Total:</b> ${ex.questions.length} Questions</span>
       <span style="color:${flaggedCount > 0 ? '#d97706' : '#15803d'};font-weight:700">${flaggedCount > 0 ? '⚠️ ' + flaggedCount + ' Flagged for Review' : '✓ All Verified'}</span>
       ${incompleteCount > 0 ? `<span style="color:#dc2626;font-weight:800">❌ ${incompleteCount} Incomplete</span>` : ''}
+      <span style="display:inline-flex;align-items:center;gap:4px;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 6px">
+        <span>+</span><input id="qmCorrectMarks" type="number" step="0.25" min="0" value="${Number(ex.marksPerCorrect ?? (ex.questions[0] && ex.questions[0].marks) ?? 4)}" style="width:52px;padding:2px 4px;margin:0;font-size:12px">
+        <span>/ -</span><input id="qmNegMarks" type="number" step="0.25" min="0" value="${Number(ex.negativeMarks ?? (ex.questions[0] && ex.questions[0].negative_marks) ?? 0)}" style="width:52px;padding:2px 4px;margin:0;font-size:12px">
+        <button type="button" class="btn btn-blue" style="padding:2px 8px;font-size:11px" onclick="applyQmMarkingScheme(${ex.id})">Apply</button>
+      </span>
       <button type="button" class="btn btn-green" style="padding:4px 10px;font-size:12px;font-weight:700;margin-left:auto" onclick="verifyNonCriticalQmQuestions(${ex.id})">✓ Mark all questions without critical issues as Verified</button>
     </div>
   `;
@@ -6827,7 +6855,7 @@ function renderQmQuestionsList(ex){
             <div style="color:#0f172a">${qRendered}</div>
           </div>
           <div style="display:flex;gap:6px;flex-shrink:0">
-            <span style="background:#e0f2fe;color:#0369a1;padding:2px 8px;border-radius:4px;font-size:12px;font-weight:700">+${q.marks || 1} M</span>
+            <span style="background:#e0f2fe;color:#0369a1;padding:2px 8px;border-radius:4px;font-size:12px;font-weight:700">+${q.marks || 1}${Number(q.negative_marks) > 0 ? ' / -' + q.negative_marks : ''} M</span>
             <button class="btn" style="padding:2px 8px;font-size:12px;background:${isFlagged ? '#fef3c7' : '#f8fafc'};border:1px solid #cbd5e1" onclick="toggleQmFlag(${ex.id}, ${idx})">${isFlagged ? '✓ Mark Verified' : '⚑ Flag'}</button>
             <button class="btn" style="padding:2px 8px;font-size:12px;background:#f8fafc;border:1px solid #cbd5e1" onclick="openEditQModal(${ex.id}, ${idx})">Edit</button>
             <button class="btn btn-red" style="padding:2px 8px;font-size:12px" onclick="deleteQmQuestion(${ex.id}, ${idx})">Delete</button>
@@ -7054,6 +7082,20 @@ function toggleEqTypeFields(){
   if(optAEl && isBlank) optAEl.required = false;
 }
 
+function applyQmMarkingScheme(examId){
+  const ex = exams.find(x => parseInt(x.id) === parseInt(examId));
+  if(!ex || !Array.isArray(ex.questions)) return;
+  const pos = Math.max(0, parseFloat((document.getElementById('qmCorrectMarks') || {}).value) || 1);
+  const neg = Math.max(0, parseFloat((document.getElementById('qmNegMarks') || {}).value) || 0);
+  ex.marksPerCorrect = pos;
+  ex.negativeMarks = neg;
+  ex.questions.forEach(q => { q.marks = pos; q.negative_marks = neg; });
+  saveAllState();
+  if(typeof dbSaveExam === 'function') dbSaveExam(ex);
+  renderAll();
+  renderQmQuestionsList(ex);
+  showFlash(`Updated marking scheme to +${pos} / -${neg} for all ${ex.questions.length} question(s).`);
+}
 function openEditQModal(examId, qIdx){
   const ex = exams.find(e => e.id === examId);
   if(!ex || !ex.questions || !ex.questions[qIdx]) return;
@@ -7100,6 +7142,9 @@ function openEditQModal(examId, qIdx){
   document.getElementById('eqOptImgD').value = optImgs[3] || '';
   document.getElementById('eqAns').value = q.ans !== undefined ? q.ans : 0;
   document.getElementById('eqMarks').value = q.marks || 1.0;
+  if (document.getElementById('eqNegMarks')) {
+    document.getElementById('eqNegMarks').value = Number(q.negative_marks ?? ex.negativeMarks ?? 0);
+  }
   document.getElementById('eqReviewStatus').value = q.review_status || 'verified';
   document.getElementById('eqExp').value = q.explanation || '';
   renderEqOriginalPdfPreview(q);
@@ -7171,6 +7216,7 @@ function handleSaveEditQuestion(e){
     optionImages: (eqType === 'blank') ? undefined : (optImgs.some(Boolean) ? optImgs : undefined),
     ans: (eqType === 'blank') ? null : (editedOpts.length > 0 ? (parseInt(document.getElementById('eqAns').value) || 0) : null),
     marks: parseFloat(document.getElementById('eqMarks').value) || 1.0,
+    negative_marks: Math.max(0, parseFloat((document.getElementById('eqNegMarks') || {}).value) || 0),
     review_status: reviewStatus,
     explanation: document.getElementById('eqExp').value.trim(),
     image: editedImg
