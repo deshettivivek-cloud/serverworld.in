@@ -178,6 +178,17 @@
     function readKey(table) {
       const rows = kids(table).filter(el=>el.localName==='tr').map(tr=>kids(tr)
         .filter(el=>el.localName==='tc').map(cell=>all(cell,'t').map(t=>t.textContent).join('').trim()));
+      const flatCells = rows.flat().filter(Boolean);
+      const compactMatches = flatCells.map(c => c.match(/^(\d+)[.)]\s*([A-D1-4])$/i)).filter(Boolean);
+      if (compactMatches.length && !rows[0]?.some(v => /^(key|answer|correct option)$/i.test(v))) {
+        for (const m of compactMatches) {
+          const n = Number(m[1]), val = m[2].toUpperCase();
+          if (!Number.isInteger(n) || n < 1 || answers.has(n))
+            fail('Invalid or repeated key for question ' + m[1]);
+          answers.set(n, 'ABCD1234'.indexOf(val) % 4);
+        }
+        return;
+      }
       const header = rows.shift() || [];
       const pairs = [];
       header.forEach((v,i)=>{
@@ -192,9 +203,46 @@
         answers.set(n,'ABCD1234'.indexOf(val)%4);
       }
     }
+    function readQuestionTable(table) {
+      const rows = kids(table).filter(el=>el.localName==='tr').map(tr=>kids(tr)
+        .filter(el=>el.localName==='tc').map(cell=>all(cell,'t').map(t=>t.textContent).join('').trim()));
+      if (!rows.length || !current) return;
+      const isMatchHeader = /list|column|group|statement/i.test((rows[0] || []).join(' '));
+      const markerRe = /^(?:\(?[1-4]\)|[1-4][.)]|\(?[A-D]\)|[A-D][.)])(?:\s+\S|$)/;
+      const optMarkerCells = rows.flat().filter(c => markerRe.test(c));
+      const hasOptMarkers = !isMatchHeader && optMarkerCells.length >= 2 && (/^(?:\(?1\)|1[.)])/.test(optMarkerCells[0]) || rows.some(r => r.filter(c => markerRe.test(c)).length >= 2));
+      if (hasOptMarkers && current.opts.length < 4) {
+        for (const r of rows) {
+          let curOpt = null;
+          for (const cell of r) {
+            const mMarker = cell.match(/^(?:(?:\(([1-4])\)|([1-4])[.)])|(?:\(([A-D])\)|([A-D])[.)]))(?:\s+(.*))?$/);
+            if (mMarker) {
+              if (curOpt !== null && current.opts.length < 4) current.opts.push(curOpt.trim());
+              const d = mMarker[1] || mMarker[2], a = mMarker[3] || mMarker[4];
+              const expectedIdx = d ? Number(d) - 1 : 'ABCD'.indexOf(a);
+              if (expectedIdx !== current.opts.length) fail('Expected consecutive A–D options near ' + cell);
+              curOpt = mMarker[5] || '';
+            } else if (curOpt !== null && cell) {
+              curOpt += (curOpt ? ' ' : '') + cell;
+            }
+          }
+          if (curOpt !== null && current.opts.length < 4) current.opts.push(curOpt.trim());
+        }
+        return;
+      }
+      if (!Array.isArray(current.content_blocks)) {
+        current.content_blocks = [];
+        if (current.q) current.content_blocks.push({ type: 'TEXT', value: current.q });
+      }
+      current.content_blocks.push({ type: 'TABLE', value: rows });
+    }
     for (const el of kids(body)) {
       if (el.localName==='sectPr') continue;
-      if (el.localName==='tbl' && key) {readKey(el);continue;}
+      if (el.localName==='tbl') {
+        if (key) readKey(el);
+        else readQuestionTable(el);
+        continue;
+      }
       if (el.localName!=='p') fail('Unexpected block ' + el.localName);
       if (key) continue;
       let text = '';
@@ -209,7 +257,7 @@
           equations++;
         } else if (node.localName==='t') text+=node.textContent;
         else if (node.localName==='tab') {
-          if (/^[A-D]\)$/i.test(text.trim())) text+=' ';
+          if (/^(?:[A-D]|[1-4])[.)]$/i.test(text.trim())) text+=' ';
           else {tabbed=true; text+=' — ';}
         }
         else if (node.localName==='br') text+=' ';
@@ -220,13 +268,24 @@
       const plainText = text.replace(/\$[^$]*\$/g,'');
       const badMatch = plainText.match(/[\uE000-\uF8FF\uFFFD]|<(?:script|iframe|object|embed|img|table)\b/i);
       if (badMatch) fail('Check unsupported text near ' + plainText.slice(Math.max(0, badMatch.index - 15), badMatch.index + 25));
-      if (/^answer key$/i.test(text)) {key=true;continue;}
-      if (/^(mathematics|physics|chemistry|biology|english)$/i.test(text)) {section=text;current=null;continue;}
-      const numOptMatch = !tabbed && current && current.opts.length < 4 ? text.match(/^(?:\(([1-4])\)|([1-4])\))\s*(.*)$/s) : null;
+      if (/^answer\s*key\b/i.test(text)) {key=true;continue;}
+      const secMatch = text.match(/^(?:SR\s+)?(mathematics|maths(?:\s+II\s*[AB])?|physics|chemistry|biology|english)$/i);
+      if (secMatch) {
+        const norm = secMatch[1].toLowerCase();
+        section = norm.startsWith('math') ? 'Mathematics' : (secMatch[1][0].toUpperCase() + secMatch[1].slice(1).toLowerCase());
+        current=null;
+        continue;
+      }
+      const hasInlineNextOpt = Boolean(current && current.opts.length < 3 && (
+        new RegExp(`(?:\\s+| — )(?:\\(${current.opts.length + 2}\\)|${current.opts.length + 2}\\))\\s+`).test(text) ||
+        new RegExp(`(?:\\s+| — )(?:\\(${'ABCD'[current.opts.length + 1]}\\)|${'ABCD'[current.opts.length + 1]}[.)])\\s+`).test(text)
+      ));
+      const allowTabOpt = !tabbed || hasInlineNextOpt;
+      const numOptMatch = allowTabOpt && current && current.opts.length < 4 ? text.match(/^(?:\(([1-4])\)|([1-4])\))\s*(.*)$/s) : null;
       const numOptDigit = numOptMatch ? Number(numOptMatch[1] || numOptMatch[2]) : 0;
       const isNumericOption = Boolean(numOptMatch && numOptDigit === current.opts.length + 1 && !(current.opts.length === 0 && numOptDigit === questions.length + 1));
       const number = !isNumericOption ? text.match(/^(?:Q\.?\s*)?(\d+)[.)]\s*(.*)$/s) : null;
-      const alphaOpt = !tabbed ? text.match(/^(?:\(([A-D])\)|([A-D])[.)])\s*(.*)$/s) : null;
+      const alphaOpt = allowTabOpt ? text.match(/^(?:\(([A-D])\)|([A-D])[.)])\s*(.*)$/s) : null;
       const option = alphaOpt ? [alphaOpt[0], alphaOpt[1] || alphaOpt[2], alphaOpt[3]] : (isNumericOption ? [numOptMatch[0], 'ABCD'[numOptDigit - 1], numOptMatch[3]] : null);
       const pics = all(el,'blip');
       if (pics.length>1 || all(el,'srcRect').some(rect=>Array.from(rect.attributes).some(a=>Number(a.value))))
@@ -237,7 +296,22 @@
         questions.push(current);
       } else if (option) {
         if (!current || option[1]!=='ABCD'[current.opts.length]) fail('Expected consecutive A–D options near ' + text.slice(0,35));
-        current.opts.push(option[2]);
+        let optBody = option[2];
+        if (!pics.length && current.opts.length < 3) {
+          const isNumMode = isNumericOption;
+          while (current.opts.length < 3) {
+            const nextIdx = current.opts.length + 1;
+            const nextTok = isNumMode ? String(nextIdx + 1) : 'ABCD'[nextIdx];
+            const splitRe = isNumMode
+              ? new RegExp(`(?:\\s+| — )(?:\\(${nextTok}\\)|${nextTok}\\))\\s+`)
+              : new RegExp(`(?:\\s+| — )(?:\\(${nextTok}\\)|${nextTok}[.)])\\s+`);
+            const mSplit = optBody.match(splitRe);
+            if (!mSplit) break;
+            current.opts.push(optBody.slice(0, mSplit.index).trim());
+            optBody = optBody.slice(mSplit.index + mSplit[0].length);
+          }
+        }
+        current.opts.push(optBody.trim());
       } else if (current && text) {
         if (current.opts.length) fail('Unexpected paragraph after option in Q'+current.num);
         current.q+=' | '+text;

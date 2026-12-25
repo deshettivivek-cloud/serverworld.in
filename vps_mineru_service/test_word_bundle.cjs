@@ -86,6 +86,30 @@ async function exercise() {
     check(synParsed.questions.length === 1 && synParsed.questions[0].ans === 1, 'synthetic answer index');
     check(synParsed.questions[0].content_blocks.filter(b => b.type === 'IMAGE').length === 2, 'multi diagram');
     check(synParsed.questions[0].optionImages[0].startsWith('data:image/png;base64,') && synParsed.questions[0].opts[0].includes('\\rightleftharpoons'), 'mixed text+image option');
+    // Verify SR_MPC_MAINS_13.12.2026-v2.docx patterns: SR headings, inline tab-separated options, match tables, compact answer key grid
+    const v2Xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:body>
+        <w:p><w:r><w:t>CHINMAYA JUNIOR COLLEGE</w:t></w:r></w:p>
+        <w:p><w:r><w:t>SR MATHS II A</w:t></w:r></w:p>
+        <w:p><w:r><w:t>1. Collinear vectors test:</w:t></w:r></w:p>
+        <w:p><w:r><w:t>1) 36</w:t><w:tab/><w:t>2) 25</w:t><w:tab/><w:t>3) 49</w:t><w:tab/><w:t>4) 16</w:t></w:r></w:p>
+        <w:p><w:r><w:t>SR CHEMISTRY</w:t></w:r></w:p>
+        <w:p><w:r><w:t>2. Match the following:</w:t></w:r></w:p>
+        <w:tbl><w:tr><w:tc><w:t>List - I</w:t></w:tc><w:tc><w:t>List - II</w:t></w:tc></w:tr><w:tr><w:tc><w:t>A) Sucrose</w:t></w:tc><w:tc><w:t>i) Glucose</w:t></w:tc></w:tr></w:tbl>
+        <w:tbl><w:tr><w:tc><w:t>1)</w:t></w:tc><w:tc><w:t>ii</w:t></w:tc><w:tc><w:t>iii</w:t></w:tc><w:tc><w:t>2)</w:t></w:tc><w:tc><w:t>i</w:t></w:tc><w:tc><w:t>ii</w:t></w:tc></w:tr><w:tr><w:tc><w:t>3)</w:t></w:tc><w:tc><w:t>ii</w:t></w:tc><w:tc><w:t>iv</w:t></w:tc><w:tc><w:t>4)</w:t></w:tc><w:tc><w:t>i</w:t></w:tc><w:tc><w:t>iv</w:t></w:tc></w:tr></w:tbl>
+        <w:p><w:r><w:t>ANSWER KEY — Sr MPC MAINS (13.12.2026)</w:t></w:r></w:p>
+        <w:p><w:r><w:t>MATHS - II A</w:t></w:r></w:p>
+        <w:tbl><w:tr><w:tc><w:t>1) 1</w:t></w:tc><w:tc><w:t>2) 3</w:t></w:tc></w:tr></w:tbl>
+      </w:body>
+    </w:document>`;
+    readZipEntries = async () => new Map([['word/document.xml', new TextEncoder().encode(v2Xml)]]);
+    const v2Bundle = await convertWordBundle(input.files[0]);
+    readZipEntries = original;
+    const v2Parsed = await parseBundleFile(v2Bundle.file);
+    check(v2Parsed.questions.length === 2, 'v2 question count');
+    check(v2Parsed.questions[0].section === 'Mathematics' && v2Parsed.questions[0].opts.join(',') === '36,25,49,16' && v2Parsed.questions[0].ans === 0, 'v2 inline tab options & section');
+    check(v2Parsed.questions[1].section === 'Chemistry' && v2Parsed.questions[1].content_blocks.some(b => b.type === 'TABLE') && v2Parsed.questions[1].opts[1] === 'i ii' && v2Parsed.questions[1].ans === 2, 'v2 match table & option table & compact key');
     // Verify failed import clears stale tempCeQuestions
     window.tempCeQuestions = [{ num: 1, q: 'stale', opts: ['a','b','c','d'], ans: 0 }];
     readZipEntries = async () => new Map([['word/document.xml', new TextEncoder().encode('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>')]]);
