@@ -50,7 +50,7 @@ async function exercise() {
       xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
       xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
       <w:body>
-        <w:p><w:r><w:t>Q1. Evaluate </w:t></w:r>
+        <w:p><w:r><w:t>Q1. For 0 &lt; x &lt; 5 and a &gt; b, evaluate </w:t></w:r>
           <m:oMath>
             <m:nary><m:naryPr><m:chr m:val="∫"/></m:naryPr><m:sub><m:r><m:t>0</m:t></m:r></m:sub><m:sup><m:r><m:t>1</m:t></m:r></m:sup><m:e><m:func><m:fName><m:r><m:t>sin</m:t></m:r></m:fName><m:e><m:r><m:t>x</m:t></m:r></m:e></m:func></m:e></m:nary>
             <m:r><m:t> + </m:t></m:r>

@@ -217,7 +217,9 @@
       }
       visit(el);
       text=text.trim();
-      if (/[<>\uE000-\uF8FF\uFFFD]/.test(text.replace(/\$[^$]*\$/g,''))) fail('Check unsupported text near ' + text.slice(0,50));
+      const plainText = text.replace(/\$[^$]*\$/g,'');
+      const badMatch = plainText.match(/[\uE000-\uF8FF\uFFFD]|<(?:script|iframe|object|embed|img|table)\b/i);
+      if (badMatch) fail('Check unsupported text near ' + plainText.slice(Math.max(0, badMatch.index - 15), badMatch.index + 25));
       if (/^answer key$/i.test(text)) {key=true;continue;}
       if (/^(mathematics|physics|chemistry|biology|english)$/i.test(text)) {section=text;current=null;continue;}
       const numOptMatch = !tabbed && current && current.opts.length < 4 ? text.match(/^(?:\(([1-4])\)|([1-4])\))\s*(.*)$/s) : null;
