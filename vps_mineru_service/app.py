@@ -160,7 +160,7 @@ def _stop_mineru_if_idle() -> None:
         _mineru_lock.release()
 
 
-MINERU_TIER = os.environ.get("MINERU_TIER", "basic").strip() or "basic"
+MINERU_TIER = os.environ.get("MINERU_TIER", "standard").strip() or "standard"
 
 
 def _ensure_mineru_server() -> Optional[str]:
