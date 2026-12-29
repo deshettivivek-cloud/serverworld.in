@@ -29,7 +29,7 @@ PAGE_NUM_CENTER_TOL_FRAC = 0.12
 PAGE_NUM_LINE_Y_TOL_PT = 6.0
 
 # Stop lines
-SECTION_RE = re.compile(r"(?i)^sr\s+(maths\s+ii\s*[ab]|physics|chemistry)$")
+SECTION_RE = re.compile(r"(?i)^(?:sr\s+)?(?:mathematics|maths(?:\s+ii\s*[ab])?|physics|chemistry|biology|part\s*[-–—]?\s*[ab12])$")
 KEYS_RE = re.compile(r"(?i)^\s*(?:answer\s*keys?|answers?|keys?)\s*:?\s*$")
 
 # Question anchors
@@ -1456,15 +1456,53 @@ def detect_anchors_and_layout(
         if max_run >= TWO_COL_MIN_SEQ:
             raise TwoColumnNotSupportedError("two_column_not_supported")
 
+    # Recover bare-number anchors (e.g. "51 In a class...") at chosen_x0 when dot/paren was omitted
+    existing_keys = {(it["page_idx"], round(it["top"], 1), it["number"]) for it in chosen_cl}
+    bare_re = re.compile(r"^\d{1,3}$")
+    for p_info in pages_data:
+        for w in sorted(p_info["words"], key=lambda w: (w["top"], w["x0"])):
+            txt = w["text"].strip()
+            if not bare_re.match(txt):
+                continue
+            if abs(float(w["x0"]) - chosen_x0) > ANCHOR_CLUSTER_TOL_PT:
+                continue
+            if is_stop_line_word(w, p_info["stop_lines"]):
+                continue
+            w_cy = (float(w["top"]) + float(w["bottom"])) / 2.0
+            sec = get_active_section_at_y(p_info, w_cy)
+            if sec is None:
+                continue
+            num = int(txt)
+            key = (p_info["page_idx"], round(float(w["top"]), 1), num)
+            if key not in existing_keys and num > 0:
+                chosen_cl.append(
+                    {
+                        "number": num,
+                        "section": sec,
+                        "page_idx": p_info["page_idx"],
+                        "page_num": p_info["page_num"],
+                        "top": float(w["top"]),
+                        "bottom": float(w["bottom"]),
+                        "x0": float(w["x0"]),
+                        "word": w,
+                    }
+                )
+    chosen_cl = sorted(chosen_cl, key=lambda item: (item["page_idx"], item["top"], item["x0"]))
+
     anchors: List[Dict[str, Any]] = []
     rejected: List[int] = []
     expected_num = 1
     for item in chosen_cl:
-        if item["number"] == expected_num:
+        num = item["number"]
+        if num == expected_num:
             anchors.append(item)
             expected_num += 1
+        elif expected_num < num <= expected_num + 5:
+            # Allow small gap (e.g. missing/unprinted anchor) without dropping subsequent questions
+            anchors.append(item)
+            expected_num = num + 1
         else:
-            rejected.append(item["number"])
+            rejected.append(num)
 
     return anchors, chosen_style, round(chosen_x0, 2), rejected
 
@@ -2007,8 +2045,15 @@ def parse_pdf(pdf_path: Path, out_dir: Path) -> Dict[str, Any]:
                     flags.append("figure_boundary_review")
             if not stem_used_linear:
                 stem_img_name = f"q{q_num}_stem.png"
-                render_stem_image(page_slices, option_boxes_by_page).save(str(crops_dir / stem_img_name))
+                stem_img_path = crops_dir / stem_img_name
+                render_stem_image(page_slices, option_boxes_by_page).save(str(stem_img_path))
                 stem_image_ref = f"crops/{stem_img_name}"
+
+            # Check for unexpected neighboring question numbers leaking into stem_text
+            if stem_text:
+                neigh_m = re.search(rf"(?:^|\n)\s*({q_num + 1}|{q_num + 2})[.)]\s+\S", stem_text)
+                if neigh_m and "unexpected_neighboring_question" not in flags:
+                    flags.append("unexpected_neighboring_question")
 
             # 8. Answer key mapping
             answer = answer_map.get(q_num)
@@ -2027,6 +2072,7 @@ def parse_pdf(pdf_path: Path, out_dir: Path) -> Dict[str, Any]:
                     "number": q_num,
                     "section": anc["section"],
                     "pages": pages_used,
+                    "column": "single",
                     "stem_text": stem_text,
                     "stem_image": stem_image_ref,
                     **({"figure_image": figure_ref} if figure_ref else {}),

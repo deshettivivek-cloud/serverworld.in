@@ -50,4 +50,45 @@ assert(missingAdminHtml.indexOf('Missing option') !== -1, 'Admin view should sho
 const missingStudentHtml = SWRenderer.renderOption(missingOptQ, 0, '', { isAdmin: false });
 assert(!/Option\s+1/i.test(missingStudentHtml), 'Student view must never render Option 1');
 
+// 3. Diagnostic JSON fields & UNEXPECTED_NEIGHBORING_QUESTION validation from admin.html
+const adminCode = fs.readFileSync(path.join(__dirname, '..', 'admin.html'), 'utf8').replace(/\r\n/g, '\n');
+const vmAdmin = {
+  window: {
+    katex: require('../assets/katex/katex.min.js'),
+    lastExtractionJobMeta: {
+      requestedEngine: 'mineru',
+      actualEngine: 'geometry',
+      fallbackReason: 'none',
+      extractionVersion: '2.1.0-hybrid-page-aware',
+    },
+  },
+};
+vm.createContext(vmAdmin);
+for (const fn of ['validateKatexString', 'evaluateQuestionUncertainty', 'evaluateExtractionUncertainty', 'generateExtractionDiagnosticReport']) {
+  const m = adminCode.match(new RegExp('^(?:async )?function ' + fn + '\\([^]*?^}', 'm'));
+  assert(m, fn + ' should exist in admin.html');
+  vm.runInContext(m[0], vmAdmin);
+}
+
+const leakQ = {
+  num: 46,
+  q: 'How many substituents are present?\n53. Let A = {2, 3} be a set',
+  opts: ['', '', '', ''],
+  optionImages: ['data:image/png;base64,A', '', 'data:image/png;base64,C', ''],
+  sourcePages: [9],
+  column: 'single',
+  confidence: { overall: 0.62, level: 'MEDIUM' },
+};
+const diagRows = vmAdmin.generateExtractionDiagnosticReport([leakQ], []);
+assert.strictEqual(diagRows.length, 1);
+assert.strictEqual(diagRows[0].requestedEngine, 'mineru');
+assert.strictEqual(diagRows[0].actualEngine, 'geometry');
+assert.strictEqual(diagRows[0].fallbackReason, 'none');
+assert.strictEqual(diagRows[0].extractionVersion, '2.1.0-hybrid-page-aware');
+assert.strictEqual(diagRows[0].column, 'single');
+assert.deepStrictEqual(Array.from(diagRows[0].optionImageSlots), ['A', 'C']);
+assert.strictEqual(diagRows[0].confidence, 0.62);
+assert.ok(diagRows[0].uncertaintySignals.includes('UNEXPECTED_NEIGHBORING_QUESTION'), 'Must flag neighboring Q53 inside Q46');
+assert.ok(diagRows[0].reviewReason.includes('Q53'), 'Review reason must explain Q53 leak');
+
 console.log('SWRenderer & review UI tests passed');

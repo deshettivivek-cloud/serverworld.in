@@ -238,6 +238,7 @@ def extract_pdf_auto(
 
         no_scanned = intake["classifications"]["SCANNED"] == 0
         used_parser = "general"
+        fallback_reason = "scanned_page_detected" if not no_scanned else "none"
         questions: List[Dict[str, Any]] = []
         page_telemetry: List[Dict[str, Any]] = []
 
@@ -248,8 +249,12 @@ def extract_pdf_auto(
                     raw_questions = json.loads(Path(summary["out_json"]).read_text(encoding="utf-8"))
                     questions = [_geometry_question_to_serverworld(gq, out_dir) for gq in raw_questions]
                     used_parser = "geometry"
+                    fallback_reason = "none"
                     page_telemetry = [{**p, "engine": "geometry_parser"} for p in intake["pages"]]
+                else:
+                    fallback_reason = f"geometry_rejected:q={summary['question_count']},ans={summary['answers_parsed']}"
             except Exception as exc:
+                fallback_reason = f"geometry_fallback:{type(exc).__name__}:{str(exc)[:120]}"
                 logger.info("Geometry parser fallback to general_extractor for %s: %s", job_id, exc)
 
         if not questions:
@@ -269,6 +274,10 @@ def extract_pdf_auto(
         return {
             "success": True,
             "schema_version": "2.0",
+            "extractionVersion": "2.1.0-hybrid-page-aware",
+            "requestedEngine": req.parser or "auto",
+            "actualEngine": used_parser,
+            "fallbackReason": fallback_reason,
             "job_id": job_id,
             "pdf_sha256": intake["pdf_sha256"],
             "parser": used_parser,
@@ -426,6 +435,10 @@ def structure_pdf(
             return {
                 "success": True,
                 "schema_version": "2.0",
+                "extractionVersion": "2.1.0-hybrid-page-aware",
+                "requestedEngine": req.parser or "mineru",
+                "actualEngine": "mineru",
+                "fallbackReason": "none",
                 "job_id": job_id,
                 "pdf_sha256": intake["pdf_sha256"],
                 "parser": "mineru",
@@ -548,6 +561,8 @@ def _geometry_question_to_serverworld(gq: Dict[str, Any], out_dir: Path) -> Dict
             "signals": signals,
         },
         "sourcePages": gq.get("pages", []),
+        "column": gq.get("column", "single"),
+        "optionImageSlots": [("ABCD"[i] if i < 4 and i < len(opt_imgs) and opt_imgs[i] else None) for i in range(4)],
     }
     if stem_img_uri:
         q_obj["image"] = stem_img_uri
@@ -910,6 +925,10 @@ def parse_geometry_pdf(req: StructureRequest, authorization: Optional[str] = Hea
         return {
             "success": True,
             "schema_version": "2.0",
+            "extractionVersion": "2.1.0-hybrid-page-aware",
+            "requestedEngine": req.parser or "mineru",
+            "actualEngine": "geometry",
+            "fallbackReason": "none",
             "job_id": job_id,
             "parser": "geometry",
             "elapsed_ms": int((time.time() - t0) * 1000),

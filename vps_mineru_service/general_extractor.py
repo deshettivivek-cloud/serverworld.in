@@ -69,7 +69,10 @@ def _extract_page_lines_reading_order(
     if not words:
         return []
     if gutter_x is None:
-        return _group_words_into_lines(words)
+        lines = _group_words_into_lines(words)
+        for ln in lines:
+            ln["column"] = "single"
+        return lines
 
     spanning_top_words: List[Dict[str, Any]] = []
     left_words: List[Dict[str, Any]] = []
@@ -84,8 +87,14 @@ def _extract_page_lines_reading_order(
             right_words.append(w)
 
     top_lines = _group_words_into_lines(spanning_top_words)
+    for ln in top_lines:
+        ln["column"] = "top"
     left_lines = _group_words_into_lines(left_words)
+    for ln in left_lines:
+        ln["column"] = "left"
     right_lines = _group_words_into_lines(right_words)
+    for ln in right_lines:
+        ln["column"] = "right"
     return top_lines + left_lines + right_lines
 
 
@@ -299,7 +308,17 @@ def extract_pdf_general(pdf_path: Path, intake: Dict[str, Any]) -> Dict[str, Any
         )
         q_obj["sourceNumber"] = cur_q["source_num"]
         q_obj["extractionMethod"] = cur_q["engine"]
+        q_obj["column"] = cur_q.get("column", "single")
         q_obj["coordinates"] = cur_q["bbox"]
+        # Flag if stem unexpectedly contains a neighboring question number
+        neigh_m = re.search(rf"(?:^|\n)\s*({cur_q['source_num'] + 1}|{cur_q['source_num'] + 2})[.)]\s+\S", stem)
+        if neigh_m:
+            q_obj["uncertainty"]["signals"].append({
+                "severity": "CRITICAL",
+                "code": "UNEXPECTED_NEIGHBORING_QUESTION",
+                "message": f"Stem contains unexpected neighboring question number Q{neigh_m.group(1)}.",
+            })
+            q_obj["uncertainty"]["level"] = "CRITICAL"
         # Suppress MISSING_OPTIONS critical flag on valid FILL_IN_THE_BLANK / DESCRIPTIVE / TRUE_FALSE
         if q_type in ("FILL_IN_THE_BLANK", "DESCRIPTIVE") or (q_type == "TRUE_FALSE" and len(opts) == 2):
             sigs = [s for s in q_obj["uncertainty"]["signals"] if s.get("code") not in ("MISSING_OPTIONS", "INCOMPLETE_OPTIONS")]
@@ -384,6 +403,7 @@ def extract_pdf_general(pdf_path: Path, intake: Dict[str, Any]) -> Dict[str, Any
                         cur_q = {
                             "source_num": q_digit,
                             "section": cur_section,
+                            "column": ln.get("column", "single"),
                             "lines": [{"text": qm.group("rest").strip(), **{k: ln[k] for k in ("x0", "top", "x1", "bottom")}}],
                             "pages": [pnum],
                             "bbox": {"page": pnum, "bbox": [ln["x0"], ln["top"], ln["x1"], ln["bottom"]]},

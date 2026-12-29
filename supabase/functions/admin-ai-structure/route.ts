@@ -182,6 +182,10 @@ export async function routePdfStructuring(input: RoutePdfInput): Promise<RoutePd
               ...geomParsed,
               success: true,
               parser: 'geometry',
+              requestedEngine: input.parser || 'mineru',
+              actualEngine: 'geometry',
+              fallbackReason: 'none',
+              extractionVersion: (typeof geomParsed.extractionVersion === 'string' && geomParsed.extractionVersion) ? geomParsed.extractionVersion : '2.1.0-hybrid-page-aware',
               summary: geomParsed.summary ?? null,
               questions,
             },
@@ -256,6 +260,10 @@ export async function routePdfStructuring(input: RoutePdfInput): Promise<RoutePd
   if (geometryRejectedReason) {
     parsed.geometry_rejected_reason = geometryRejectedReason;
   }
+  parsed.requestedEngine = input.parser || 'mineru';
+  parsed.actualEngine = (typeof parsed.actualEngine === 'string' && parsed.actualEngine) ? parsed.actualEngine : (typeof parsed.parser === 'string' ? parsed.parser : 'mineru');
+  parsed.fallbackReason = geometryRejectedReason || 'geometry_skipped';
+  parsed.extractionVersion = (typeof parsed.extractionVersion === 'string' && parsed.extractionVersion) ? parsed.extractionVersion : '2.1.0-hybrid-page-aware';
 
   return { status: upstream.status, body: parsed };
 }

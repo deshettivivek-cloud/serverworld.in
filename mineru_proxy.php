@@ -340,6 +340,10 @@ function swProxyMineruPdf(string $pdfBase64, array $options = []): array {
             }
             $geomParsed['success'] = true;
             $geomParsed['parser'] = 'geometry';
+            $geomParsed['requestedEngine'] = (string)($options['requested_engine'] ?? 'mineru');
+            $geomParsed['actualEngine'] = 'geometry';
+            $geomParsed['fallbackReason'] = 'none';
+            $geomParsed['extractionVersion'] = (string)($geomParsed['extractionVersion'] ?? '2.1.0-hybrid-page-aware');
             $geomParsed['questions'] = $normalized;
             return [
               'httpStatus' => 200,
@@ -437,6 +441,10 @@ function swProxyMineruPdf(string $pdfBase64, array $options = []): array {
   if ($geometryRejectedReason !== null) {
     $parsed['geometry_rejected_reason'] = $geometryRejectedReason;
   }
+  $parsed['requestedEngine'] = (string)($options['requested_engine'] ?? 'mineru');
+  $parsed['actualEngine'] = (string)($parsed['actualEngine'] ?? ($parsed['parser'] ?? 'mineru'));
+  $parsed['fallbackReason'] = (string)($geometryRejectedReason ?? 'geometry_skipped');
+  $parsed['extractionVersion'] = (string)($parsed['extractionVersion'] ?? '2.1.0-hybrid-page-aware');
 
   return [
     'httpStatus' => $uStatus > 0 ? $uStatus : 200,
