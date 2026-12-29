@@ -43,10 +43,12 @@ vm.createContext(sandbox);
 vm.runInContext(src, sandbox);
 
 const q1Diag = 'data:image/png;base64,Q1DIAGRAM';
+const q1StemCrop = 'data:image/png;base64,Q1STEMCROP';
 const q2OptA = 'data:image/png;base64,Q2OPTA';
 const q2OptB = 'data:image/png;base64,Q2OPTB';
 const q2OptC = 'data:image/png;base64,Q2OPTC';
 const q2OptD = 'data:image/png;base64,Q2OPTD';
+const q3StemCrop = 'data:image/png;base64,Q3STEMCROP';
 
 const questions = [
   {
@@ -54,7 +56,11 @@ const questions = [
     q: 'A block slides down a smooth inclined plane.',
     opts: ['g sin θ', 'g cos θ', 'g tan θ', 'g'],
     image: q1Diag,
-    visualFallbackStem: q1Diag,
+    visualFallbackStem: q1StemCrop,
+    content_blocks: [
+      { type: 'IMAGE', value: q1StemCrop },
+      { type: 'IMAGE', ref: 'image' },
+    ],
     review_status: 'needs_review',
     uncertainty: { signals: [{ severity: 'WARNING', code: 'CHECK_DIAG', message: 'Verify diagram alignment' }] },
   },
@@ -67,6 +73,15 @@ const questions = [
     review_status: 'needs_review',
     uncertainty: { signals: [] },
   },
+  {
+    num: 3,
+    q: '',
+    opts: ['1', '2', '3', '4'],
+    image: q3StemCrop,
+    visualFallbackStem: q3StemCrop,
+    review_status: 'needs_review',
+    uncertainty: { signals: [] },
+  },
 ];
 
 // Provide crops intentionally in reverse/mixed order with explicit metadata
@@ -74,6 +89,7 @@ const questions = [
 const images = [
   { dataUrl: q2OptC, role: 'option', questionIndex: 1, questionNum: 2, optionIndex: 2, label: 'Q2 Option C', page: 2 },
   { dataUrl: q1Diag, role: 'diagram', questionIndex: 0, questionNum: 1, label: 'Q1 Diagram', page: 1 },
+  { dataUrl: q1StemCrop, role: 'stem_crop', questionIndex: 0, questionNum: 1, label: 'Q1 Stem crop', page: 1 },
   { dataUrl: q2OptA, role: 'option', questionIndex: 1, questionNum: 2, optionIndex: 0, label: 'Q2 Option A', page: 2 },
   { dataUrl: q2OptB, role: 'option', questionIndex: 1, questionNum: 2, optionIndex: 1, label: 'Q2 Option B', page: 2 },
   { dataUrl: q2OptD, role: 'option', questionIndex: 1, questionNum: 2, optionIndex: 3, label: 'Q2 Option D', page: 2 },
@@ -92,17 +108,32 @@ assert(html.includes('Which structure represents cytosine?'), 'Q2 text should be
 assert(html.includes('Needs Review'), 'Should preserve review warning badge');
 assert(html.includes('Verify diagram alignment'), 'Should preserve uncertainty signals');
 
-// 2. Diagram appears ONLY inside Q1 card, and Q2 option images appear in A-D order inside Q2 card
+// 2. Diagram appears ONLY inside Q1 card, and Q1 stem crop is ONLY in collapsed "View source crop" disclosure
 const q1Start = html.indexOf('Q1.');
 const q2Start = html.indexOf('Q2.');
+const q3Start = html.indexOf('Q3.');
 const diagSectionStart = html.indexOf('<details class="sw-extraction-diagnostics"');
-assert(q1Start < q2Start && q2Start < diagSectionStart, 'Questions should appear before collapsed diagnostics');
+assert(q1Start < q2Start && q2Start < q3Start && q3Start < diagSectionStart, 'Questions should appear before collapsed diagnostics');
 
 const q1CardHtml = html.slice(q1Start, q2Start);
-const q2CardHtml = html.slice(q2Start, diagSectionStart);
+const q2CardHtml = html.slice(q2Start, q3Start);
+const q3CardHtml = html.slice(q3Start, diagSectionStart);
+
 assert(q1CardHtml.includes(q1Diag), 'Q1 card should contain Q1 diagram');
 assert(!q1CardHtml.includes(q2OptA), 'Q1 card must not contain Q2 option images');
 assert(!q2CardHtml.includes(q1Diag), 'Q2 card must not contain Q1 diagram');
+
+const q1BeforeCropDisclosure = q1CardHtml.split('<details class="sw-source-crop-disclosure"')[0];
+assert(!q1BeforeCropDisclosure.includes(q1StemCrop), 'Q1 main question must NOT render full-stem crop image');
+assert(q1CardHtml.includes('<details class="sw-source-crop-disclosure"'), 'Q1 should have collapsed View source crop disclosure');
+assert(!/<details class="sw-source-crop-disclosure"[^>]*\bopen\b/i.test(q1CardHtml), 'View source crop disclosure must be collapsed');
+assert(q1CardHtml.includes('View source crop') && q1CardHtml.includes(q1StemCrop), 'Q1 View source crop disclosure should contain stem crop');
+
+// 3. Unusable/empty stem text shows "Text extraction needs review" and keeps crop in View source crop disclosure
+assert(q3CardHtml.includes('Text extraction needs review'), 'Q3 with empty stem text must show review notice');
+const q3BeforeCropDisclosure = q3CardHtml.split('<details class="sw-source-crop-disclosure"')[0];
+assert(!q3BeforeCropDisclosure.includes(q3StemCrop), 'Q3 must not show stem_crop as main question');
+assert(q3CardHtml.includes('View source crop') && q3CardHtml.includes(q3StemCrop), 'Q3 must keep source crop available in disclosure');
 
 const idxA = q2CardHtml.indexOf(q2OptA);
 const idxB = q2CardHtml.indexOf(q2OptB);
@@ -111,17 +142,18 @@ const idxD = q2CardHtml.indexOf(q2OptD);
 assert(idxA !== -1 && idxB !== -1 && idxC !== -1 && idxD !== -1, 'All 4 option images A-D must be in Q2 card');
 assert(idxA < idxB && idxB < idxC && idxC < idxD, 'Option images must appear in A-D order');
 
-// 3. Global crop gallery is hidden behind collapsed <details> disclosure
+// 4. Global crop gallery is hidden behind collapsed <details> disclosure
 assert(html.includes('<details class="sw-extraction-diagnostics"'), 'Diagnostics disclosure must be a <details> element');
 assert(!/<details class="sw-extraction-diagnostics"[^>]*\bopen\b/i.test(html), 'Diagnostics <details> must be collapsed by default');
-assert(html.includes('Extraction diagnostics / source crops (5 source crops)'), 'Summary must label diagnostics/source crops');
+assert(html.includes('Extraction diagnostics / source crops (6 source crops)'), 'Summary must label diagnostics/source crops');
 
-// 4. Role labels & dropdowns use metadata, never mislabeling option crops as "PDF stem crop"
+// 5. Role labels & dropdowns use metadata, never mislabeling option crops as "PDF stem crop"
 assert(!html.includes('PDF stem crop'), 'Must not mislabel crops/options as PDF stem crop');
 assert(html.includes('Role: Option C'), 'Must label option C crop using metadata');
 assert(html.includes('Role: Diagram'), 'Must label diagram crop using metadata');
+assert(html.includes('Role: Stem crop'), 'Must label stem crop using metadata');
 
-// 5. Reassigning an option crop updates optionImages[optionIndex], not q.image
+// 6. Reassigning an option crop updates optionImages[optionIndex], not q.image
 sandbox.reassignExtractedImage('ce', 0, '0');
 assert.strictEqual(questions[0].optionImages[2], q2OptC, 'Reassigning option C crop should assign to target question optionImages[2]');
 assert.strictEqual(questions[0].image, q1Diag, 'Reassigning option crop must not overwrite target question stem diagram');

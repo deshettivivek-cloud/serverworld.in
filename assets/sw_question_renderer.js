@@ -286,6 +286,31 @@
     return html;
   }
 
+  function isUsableStemText(txt) {
+    const s = String(txt || '').trim();
+    if (!s) return false;
+    if (/^Q?\d*\s*\[PDF stem crop\]$/i.test(s)) return false;
+    if (/[\uE000-\uF8FF\uFFFD]/.test(s)) return false;
+    return true;
+  }
+
+  function getStemCropSrc(q) {
+    if (!q) return '';
+    return resolveAssetSrc(q.visualFallbackStem || q.stem_image || q.originalStemCrop || '');
+  }
+
+  function renderSourceCropDisclosure(stemCropSrc) {
+    if (!stemCropSrc) return '';
+    return (
+      '<details class="sw-source-crop-disclosure" style="margin-top:6px">' +
+        '<summary style="cursor:pointer;font-size:11.5px;font-weight:600;color:#475569;user-select:none">View source crop</summary>' +
+        '<div style="margin-top:6px;padding:6px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;display:inline-block">' +
+          '<img src="' + escHtml(stemCropSrc) + '" alt="Source stem crop" style="max-width:100%;max-height:240px;width:auto;height:auto;object-fit:contain;border-radius:4px;display:block" onerror="this.closest(\'details\').style.display=\'none\'">' +
+        '</div>' +
+      '</details>'
+    );
+  }
+
   function renderQuestionStatement(q, opts) {
     if (!q) return '';
     const o = opts || {};
@@ -301,18 +326,52 @@
       `;
     }
 
+    const rawText = q.q || q.question || q.text || '';
+    const hasUsableText = isUsableStemText(rawText);
+    const stemCropSrc = getStemCropSrc(q);
+
     if (Array.isArray(q.content_blocks) && q.content_blocks.length > 0) {
-      html += renderContentBlocksHtml(q.content_blocks, { isOption: false, question: q, isAdmin: isAdmin });
-      if (q.table && !q.content_blocks.some(b => b && String(b.type || '').toUpperCase() === 'TABLE')) {
+      const filteredBlocks = stemCropSrc
+        ? q.content_blocks.filter(b => {
+            if (!b || String(b.type || '').toUpperCase() !== 'IMAGE') return true;
+            let val = b.value !== undefined ? b.value : (b.content || '');
+            if (!val && b.ref === 'image') val = q.image || q.img || q.image_url || '';
+            return resolveAssetSrc(val) !== stemCropSrc;
+          })
+        : q.content_blocks;
+
+      const hasTextBlock = filteredBlocks.some(b => {
+        if (!b) return false;
+        const t = String(b.type || 'TEXT').toUpperCase();
+        return (t === 'TEXT' || t === 'MATH' || t === 'CHEMISTRY') && isUsableStemText(b.value !== undefined ? b.value : b.content);
+      });
+
+      if (!hasTextBlock && hasUsableText) {
+        const inferredType = /\$\$[\s\S]+?\$\$|\$[^$]+?\$|\\ce\{/.test(rawText)
+          ? (/\\ce\{/.test(rawText) ? 'CHEMISTRY' : 'MATH')
+          : 'TEXT';
+        html += renderTextOrMathHtml(rawText, inferredType);
+      } else if (!hasTextBlock && !hasUsableText && isAdmin) {
+        html += '<div class="sw-stem-needs-review" style="padding:6px 10px;border:1px solid #fcd34d;background:#fffbeb;color:#92400e;border-radius:6px;font-size:12px;font-weight:700;margin-bottom:6px">&#9888;&#65039; Text extraction needs review</div>';
+      }
+
+      if (filteredBlocks.length > 0) {
+        html += renderContentBlocksHtml(filteredBlocks, { isOption: false, question: q, isAdmin: isAdmin });
+      }
+      if (q.table && !filteredBlocks.some(b => b && String(b.type || '').toUpperCase() === 'TABLE')) {
         html += renderTableBlockHtml(q.table);
+      }
+      if (isAdmin && stemCropSrc) {
+        html += renderSourceCropDisclosure(stemCropSrc);
       }
       return html;
     }
 
     // Legacy fallback: q.q + q.table + q.image + q.svg
-    const text = q.q || q.question || q.text || '';
-    if (text) {
-      html += renderTextOrMathHtml(text, 'TEXT');
+    if (hasUsableText) {
+      html += renderTextOrMathHtml(rawText, 'TEXT');
+    } else if (isAdmin) {
+      html += '<div class="sw-stem-needs-review" style="padding:6px 10px;border:1px solid #fcd34d;background:#fffbeb;color:#92400e;border-radius:6px;font-size:12px;font-weight:700;margin-bottom:6px">&#9888;&#65039; Text extraction needs review</div>';
     }
     if (q.table) {
       html += renderTableBlockHtml(q.table);
@@ -321,11 +380,14 @@
       q.tables.forEach(t => { html += renderTableBlockHtml(t); });
     }
     const img = q.image || q.img || q.image_url;
-    if (img) {
+    if (img && resolveAssetSrc(img) !== stemCropSrc) {
       html += renderContentBlocksHtml([{ type: 'IMAGE', value: img }], { isOption: false, isAdmin: isAdmin });
     }
     if (q.svg) {
       html += sanitizeSvgFragment(q.svg);
+    }
+    if (isAdmin && stemCropSrc) {
+      html += renderSourceCropDisclosure(stemCropSrc);
     }
     return html;
   }

@@ -5561,17 +5561,16 @@ function buildStructuredQuestion(q) {
   if (!q) return q;
   const blocks = [];
   const qText = (q.q || '').trim();
-  if (Array.isArray(q.visualFallbackBlocks) && q.visualFallbackBlocks.length > 0) {
-    q.visualFallbackBlocks.forEach(b => blocks.push(b));
-  } else if (q.visualFallbackStem) {
-    blocks.push({ type: 'IMAGE', value: q.visualFallbackStem });
-  } else if (qText) {
+  const hasUsableText = !!(qText && !/^Q?\d*\s*\[PDF stem crop\]$/i.test(qText) && !/[\uE000-\uF8FF\uFFFD]/.test(qText));
+  if (hasUsableText) {
     // Detect inline LaTeX ($...$ or $$...$$ or \ce{...}) vs plain text
     if (/\$\$[\s\S]+?\$\$|\$[^$]+?\$|\\ce\{/.test(qText)) {
       blocks.push({ type: /\\ce\{/.test(qText) ? 'CHEMISTRY' : 'MATH', value: qText });
     } else {
       blocks.push({ type: 'TEXT', value: qText });
     }
+  } else if (Array.isArray(q.visualFallbackBlocks) && q.visualFallbackBlocks.length > 0) {
+    q.visualFallbackBlocks.forEach(b => blocks.push(b));
   }
   if (q.tableBlock) {
     blocks.push(typeof q.tableBlock === 'string' ? { type: 'TABLE', value: q.tableBlock } : q.tableBlock);
@@ -6009,7 +6008,6 @@ function mapAiQuestionToServerWorld(aiQ, idx) {
   }
   const crop = aiQ.stem_image || qObj.visualFallbackStem;
   if (crop) {
-    qObj.image = qObj.image || crop;
     qObj.visualFallbackStem = crop;
     if (/[\uE000-\uF8FF\uFFFD]/.test(qObj.q)) {
       qObj.rawStemText = qObj.q;
@@ -6215,13 +6213,23 @@ async function requestAiStructurePdf(arrayBuffer, options = {}) {
       const qNum = q.num || (qIdx + 1);
       const page = (q.sourcePages && q.sourcePages[0]) || 1;
       if (q.image && q.image.startsWith('data:')) {
-        const role = q.visualFallbackStem ? 'stem_crop' : 'diagram';
+        const role = (q.image === q.visualFallbackStem) ? 'stem_crop' : 'diagram';
         extractedImages.push({
           dataUrl: q.image,
           role,
           questionIndex: qIdx,
           questionNum: qNum,
-          label: `Q${qNum} ${q.visualFallbackStem ? 'Stem crop' : 'Diagram'}`,
+          label: `Q${qNum} ${role === 'stem_crop' ? 'Stem crop' : 'Diagram'}`,
+          page
+        });
+      }
+      if (q.visualFallbackStem && q.visualFallbackStem.startsWith('data:') && q.visualFallbackStem !== q.image) {
+        extractedImages.push({
+          dataUrl: q.visualFallbackStem,
+          role: 'stem_crop',
+          questionIndex: qIdx,
+          questionNum: qNum,
+          label: `Q${qNum} Stem crop`,
           page
         });
       }
