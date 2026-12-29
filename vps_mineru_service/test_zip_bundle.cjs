@@ -154,6 +154,31 @@ async function run() {
   assert.ok(env.window.SWRenderer.renderQuestion(verRes.questions[27]).includes('data:image/png;base64,'));
   assert.ok(!env.window.SWRenderer.renderQuestion(verRes.questions[0]).includes('<img'));
 
+  // 5. Test structured TABLE block + unresolvedImages + suspicious_ocr validation in admin pipeline
+  const mappedTableQ = env.mapAiQuestionToServerWorld({
+    num: 51,
+    q: 'Match the following:',
+    opts: ['A', 'B', 'C', 'D'],
+    ans: 0,
+    tableBlock: { type: 'TABLE', value: [['Col1', 'Col2'], ['A) Sucrose', 'i) Glucose']] }
+  }, 0);
+  assert.ok(mappedTableQ.content_blocks.some(b => b.type === 'TABLE'));
+  assert.ok(env.window.SWRenderer.renderQuestion(mappedTableQ).includes('<table'));
+
+  const brokenMappedQ = env.mapAiQuestionToServerWorld({
+    num: 60,
+    questionType: 'MCQ',
+    q: 'Which statement about staιcmcmts is wrong?',
+    opts: [],
+    unresolvedImages: [{ locator: 'doc:1/page:7/block:16', page: 7, questionNumber: 60, role: 'option', optionIndex: 0 }]
+  }, 0);
+  env.evaluateQuestionUncertainty(brokenMappedQ);
+  const brokenCodes = new Set(brokenMappedQ.uncertainty.signals.map(s => s.code));
+  assert.ok(brokenCodes.has('unresolved_image'));
+  assert.ok(brokenCodes.has('missing_options'));
+  assert.ok(brokenCodes.has('suspicious_ocr'));
+  assert.equal(env.validateExamForPublication([brokenMappedQ]).canPublish, false);
+
   console.log('ZIP & JSON bundle tests passed:', saved[0].questions.length, 'questions,', csvRes.images.length, 'CSV image, verified:', verRes.questions.length);
 }
 

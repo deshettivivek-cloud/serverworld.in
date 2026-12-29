@@ -421,3 +421,66 @@ def test_gemini_batch_split_partial_success_duplicate_nums_and_unsafe_rejection(
         assert questions[idx]["q"] == ""
         assert questions[idx]["stem_image"] == f"data:image/png;base64,S{idx}"
         assert questions[idx]["uncertainty"]["level"] == "CRITICAL"
+
+
+def test_normalizer_handles_math_markers_tables_unresolved_images_and_flags():
+    import normalizer
+    md_path = Path(__file__).parent / "mineru-latest-debug.md"
+    md = md_path.read_text(encoding="utf-8")
+    qs = normalizer.normalize_mineru_markdown_to_serverworld(md)
+    assert len(qs) == 75
+    by_num = {q["num"]: q for q in qs}
+
+    # Q23: g(1) must not split option 1 into the stem; all 4 options recovered cleanly
+    q23 = by_num[23]
+    assert "g(1) = 0" in q23["q"]
+    assert len(q23["opts"]) == 4
+    assert not any(s["code"] == "UNBALANCED_MATH_DELIMITER" for s in q23["uncertainty"]["signals"])
+
+    # Q42: damaged math / missing option 2 is flagged CRITICAL instead of inventing answers
+    q42 = by_num[42]
+    assert q42["uncertainty"]["level"] == "CRITICAL"
+    assert any(s["code"] == "MISSING_OPTIONS" for s in q42["uncertainty"]["signals"])
+
+    # Q48 & Q50: MinerU omitted options; normalizer flags CRITICAL MISSING_OPTIONS + UNRESOLVED_IMAGE
+    for qn in (48, 50):
+        assert by_num[qn]["opts"] == []
+        codes = {s["code"] for s in by_num[qn]["uncertainty"]["signals"]}
+        assert "MISSING_OPTIONS" in codes
+        assert "UNRESOLVED_IMAGE" in codes
+        assert by_num[qn]["unresolvedImages"][0]["page"] == 6
+
+    # Q51: pipe table extracted into structured TABLE block and flagged BROKEN_TABLE / MISSING_OPTIONS
+    q51 = by_num[51]
+    assert isinstance(q51["tableBlock"], dict) and q51["tableBlock"]["type"] == "TABLE"
+    assert any(b.get("type") == "TABLE" for b in q51["content_blocks"])
+    q51_codes = {s["code"] for s in q51["uncertainty"]["signals"]}
+    assert "BROKEN_TABLE" in q51_codes
+    assert "MISSING_OPTIONS" in q51_codes
+
+    # Q54: garbled OCR flagged SUSPICIOUS_OCR
+    assert any(s["code"] == "SUSPICIOUS_OCR" for s in by_num[54]["uncertainty"]["signals"])
+
+    # Q60: 4 unresolved option images preserved with page & optionIndex metadata
+    q60 = by_num[60]
+    assert len(q60["unresolvedImages"]) == 4
+    assert [u["optionIndex"] for u in q60["unresolvedImages"]] == [0, 1, 2, 3]
+    assert all(u["role"] == "option" and u["page"] == 7 for u in q60["unresolvedImages"])
+    assert all(q["ans"] is not None for q in qs)
+
+    # Full PDF-backed recovery when source PDF is available
+    sample_pdf = Path(__file__).resolve().parent.parent / "uploads" / "1797098097_SR_MPC_MAINS_13.12.2026-combined.pdf"
+    if sample_pdf.is_file():
+        enriched = normalizer.normalize_mineru_markdown_to_serverworld(md, pdf_path=str(sample_pdf))
+        assert len(enriched) == 75
+        eb = {q["num"]: q for q in enriched}
+        for q in enriched:
+            codes = {s["code"] for s in q["uncertainty"]["signals"]}
+            assert not ({"MISSING_OPTIONS", "INCOMPLETE_OPTIONS", "BROKEN_TABLE", "UNRESOLVED_IMAGE", "UNBALANCED_MATH_DELIMITER", "SUSPICIOUS_OCR"} & codes), f"Q{q['num']}: {codes}"
+            assert len(q["opts"]) == 4 and q["ans"] is not None and q["review_status"] == "needs_review"
+        for qn in (28, 33, 34, 37, 43, 45, 48, 50):
+            assert eb[qn]["image"].startswith("data:image/png;base64,"), qn
+        for qn in (24, 34, 60):
+            assert sum(1 for x in eb[qn].get("optionImages", []) if x.startswith("data:image/png;base64,")) == 4, qn
+        assert eb[51]["tableBlock"]["type"] == "TABLE" and len(eb[51]["tableBlock"]["value"]) == 5
+        assert eb[51]["tableBlock"]["value"][1][0].startswith("A) Sucrose")

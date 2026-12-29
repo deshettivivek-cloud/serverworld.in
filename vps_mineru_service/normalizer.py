@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Normalize MinerU Markdown/JSON or Gemini output into ServerWorld's question schema."""
 
 from __future__ import annotations
@@ -57,6 +57,72 @@ def _extract_answer_key_map(text: str) -> Dict[int, int]:
     return ans_map
 
 
+def _extract_markdown_pipe_table(text: str) -> tuple[str, Optional[List[List[str]]], bool]:
+    """Extract contiguous Markdown pipe-table lines into a 2D array and detect broken tables."""
+    lines = text.splitlines()
+    table_lines: List[str] = []
+    kept_lines: List[str] = []
+    in_table = False
+    for ln in lines:
+        stripped = ln.strip()
+        if stripped.startswith("|") and stripped.endswith("|") and stripped.count("|") >= 2:
+            table_lines.append(stripped)
+            in_table = True
+        else:
+            if in_table and table_lines:
+                kept_lines.append(ln)
+            else:
+                kept_lines.append(ln)
+            in_table = False
+    if not table_lines:
+        return text, None, False
+    rows: List[List[str]] = []
+    for tl in table_lines:
+        cells = [c.strip() for c in tl.strip("|").split("|")]
+        if all(re.fullmatch(r":?-{2,}:?", c) or not c for c in cells):
+            continue
+        rows.append(cells)
+    if not rows:
+        return "\n".join(kept_lines).strip(), None, False
+    total_cells = sum(len(r) for r in rows)
+    empty_cells = sum(1 for r in rows for c in r if not c)
+    is_broken = (total_cells > 0 and (empty_cells / total_cells) > 0.3) or any(_has_suspicious_ocr(c) for r in rows for c in r)
+    return "\n".join(kept_lines).strip(), rows, is_broken
+
+
+def _has_unbalanced_math(text: str) -> bool:
+    if not text:
+        return False
+    if text.count("$$") % 2 != 0:
+        return True
+    no_dd = re.sub(r"\$\$[\s\S]*?\$\$", "", text)
+    return no_dd.count("$") % 2 != 0
+
+
+def _has_suspicious_ocr(text: str) -> bool:
+    if not text:
+        return False
+    if re.search(r"[\uE000-\uF8FF\uFFFD]", text):
+        return True
+    plain = re.sub(r"\$\$[\s\S]*?\$\$|\$[^$]*?\$", "", text)
+    # Mixed Greek/Cyrillic/Roman-numeral glyphs inside multi-letter Latin words (e.g. staιcmcmts, AⅢ),
+    # excluding legitimate trig/angle notation like sinθ, cosθ.
+    for m in re.finditer(r"([A-Za-z]{2,})([\u0370-\u03FF\u0400-\u04FF\u2160-\u217F])|([\u0370-\u03FF\u0400-\u04FF\u2160-\u217F])([A-Za-z]{2,})", plain):
+        prefix = (m.group(1) or "").lower()
+        ch = m.group(2) or m.group(3) or ""
+        if prefix in ("sin", "cos", "tan", "cot", "sec", "csc") and ch in "θφαβγ":
+            continue
+        return True
+    return False
+
+
+def _parse_locator_page(locator: str, fallback_pages: List[int]) -> Optional[int]:
+    m = re.search(r"page:(\d+)", locator or "")
+    if m:
+        return int(m.group(1))
+    return fallback_pages[0] if fallback_pages else None
+
+
 def _split_inline_options(block_text: str) -> tuple[str, List[str]]:
     """Split sequential numbered or lettered options with OCR recovery."""
     text = block_text.strip()
@@ -72,7 +138,7 @@ def _split_inline_options(block_text: str) -> tuple[str, List[str]]:
 
     pattern = re.compile(
         r"(?<![A-Za-z0-9])S\s*([1-6])(?:\s*\)|\.(?=\s))\s*"
-        r"|(?<!\d)([1-6])(?:\s*\)|\.(?=\s))\s*"
+        r"|(?<![\d(\[{])([1-6])(?:\s*\)|\.(?=\s))\s*"
         r"|(?<!\w)([1-6])\s+(?=\$|\\(?:\(|\[))"
     )
 
@@ -185,19 +251,25 @@ def build_serverworld_question(
     source_pages: Optional[List[int]] = None,
     image_path: Optional[str] = None,
     option_images: Optional[List[Optional[str]]] = None,
-    table_block: Optional[str] = None,
+    table_block: Optional[Any] = None,
     unresolved_diagram: bool = False,
+    unresolved_images: Optional[List[Dict[str, Any]]] = None,
+    broken_table: bool = False,
     extra_warnings: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     clean_q = q_text.strip()
     clean_opts = [o.strip() for o in opts if o and o.strip()]
     q_type = question_type or ("MCQ" if len(clean_opts) >= 2 else "DESCRIPTIVE")
 
+    structured_table = None
+    if table_block:
+        structured_table = table_block if isinstance(table_block, dict) else {"type": "TABLE", "value": table_block}
+
     content_blocks: List[Dict[str, Any]] = []
     if clean_q:
         content_blocks.append(_make_text_or_math_block(clean_q))
-    if table_block:
-        content_blocks.append({"type": "TABLE", "value": table_block})
+    if structured_table:
+        content_blocks.append(structured_table)
     if image_path:
         content_blocks.append({"type": "IMAGE", "ref": "image", "value": image_path})
 
@@ -228,25 +300,58 @@ def build_serverworld_question(
                 "message": "No explicit answer key found in source.",
             }
         )
-    if unresolved_diagram:
+    if unresolved_diagram or (unresolved_images and len(unresolved_images) > 0):
         signals.append(
             {
-                "severity": "WARNING",
-                "code": "DIAGRAM_REQUIRES_MANUAL_ATTACH",
-                "message": "Referenced diagram could not be resolved automatically.",
+                "severity": "CRITICAL",
+                "code": "UNRESOLVED_IMAGE",
+                "message": f"{len(unresolved_images or []) or 1} referenced diagram/option image(s) could not be resolved automatically.",
             }
         )
-    if len(clean_opts) == 1:
+    if len(clean_opts) < 2 and not (len(opt_imgs) == 4 and any(opt_imgs)):
+        signals.append(
+            {
+                "severity": "CRITICAL",
+                "code": "MISSING_OPTIONS",
+                "message": f"Only {len(clean_opts)} option(s) extracted.",
+            }
+        )
+    elif len(clean_opts) < 4 and not (len(opt_imgs) == 4 and any(opt_imgs)):
         signals.append(
             {
                 "severity": "WARNING",
                 "code": "INCOMPLETE_OPTIONS",
-                "message": "Only 1 option extracted.",
+                "message": f"Only {len(clean_opts)} option(s) extracted.",
+            }
+        )
+    if _has_unbalanced_math(clean_q) or any(_has_unbalanced_math(o) for o in clean_opts):
+        signals.append(
+            {
+                "severity": "CRITICAL",
+                "code": "UNBALANCED_MATH_DELIMITER",
+                "message": "Unbalanced $ or $$ math delimiter detected.",
+            }
+        )
+    if broken_table:
+        signals.append(
+            {
+                "severity": "CRITICAL",
+                "code": "BROKEN_TABLE",
+                "message": "Extracted table appears incomplete or garbled.",
+            }
+        )
+    if _has_suspicious_ocr(clean_q) or any(_has_suspicious_ocr(o) for o in clean_opts):
+        signals.append(
+            {
+                "severity": "WARNING",
+                "code": "SUSPICIOUS_OCR",
+                "message": "Possible OCR character corruption detected; verify against source PDF.",
             }
         )
     for w in extra_warnings or []:
         signals.append({"severity": "WARNING", "code": "PARSER_NOTE", "message": w})
 
+    has_critical = any(s.get("severity") == "CRITICAL" for s in signals)
     q_obj: Dict[str, Any] = {
         "num": num,
         "q": clean_q,
@@ -264,8 +369,8 @@ def build_serverworld_question(
         "review_status": "needs_review",
         "uncertainty": {
             "questionNumber": num,
-            "level": "WARNING",
-            "needsVisualFallback": unresolved_diagram,
+            "level": "CRITICAL" if has_critical else "WARNING",
+            "needsVisualFallback": unresolved_diagram or bool(unresolved_images),
             "signals": signals,
         },
         "sourcePages": source_pages or [],
@@ -274,8 +379,10 @@ def build_serverworld_question(
         q_obj["image"] = image_path
     if any(opt_imgs):
         q_obj["optionImages"] = [oi or "" for oi in opt_imgs]
-    if table_block:
-        q_obj["tableBlock"] = table_block
+    if structured_table:
+        q_obj["tableBlock"] = structured_table
+    if unresolved_images:
+        q_obj["unresolvedImages"] = unresolved_images
     return q_obj
 
 
@@ -283,6 +390,7 @@ def normalize_mineru_markdown_to_serverworld(
     md_text: str,
     resolved_images: Optional[Dict[str, str]] = None,
     unresolved_images: Optional[List[Dict[str, str]]] = None,
+    pdf_path: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Deterministically normalize MinerU Markdown into ServerWorld question schema."""
     resolved = resolved_images or {}
@@ -302,9 +410,10 @@ def normalize_mineru_markdown_to_serverworld(
             return
         q_num = cur_q["num"]
         raw_body = "\n".join(cur_q["lines"]).strip()
-        # Extract any tables
+        # Extract any HTML tables or Markdown pipe tables
         tbl_m = re.search(r"(<table>[\s\S]*?</table>)", raw_body, re.I)
-        table_block = tbl_m.group(1) if tbl_m else None
+        table_block: Optional[Any] = {"type": "TABLE", "value": tbl_m.group(1)} if tbl_m else None
+        broken_table = False
         if tbl_m:
             raw_body = raw_body.replace(tbl_m.group(1), "").strip()
 
@@ -312,6 +421,18 @@ def normalize_mineru_markdown_to_serverworld(
         locs = [m.group(2) for m in IMAGE_LOCATOR_RE.finditer(raw_body)]
         clean_body = IMAGE_LOCATOR_RE.sub("", raw_body).strip()
         clean_body = re.sub(r"\s+\n", "\n", clean_body).strip()
+
+        if not table_block:
+            clean_body, md_rows, broken_table = _extract_markdown_pipe_table(clean_body)
+            if md_rows:
+                table_block = {"type": "TABLE", "value": md_rows}
+
+        # Strip trailing isolated page number if it matches one of this question's source pages
+        pages_set = set(cur_q["pages"])
+        clean_lines = clean_body.splitlines()
+        while clean_lines and clean_lines[-1].strip().isdigit() and int(clean_lines[-1].strip()) in pages_set:
+            clean_lines.pop()
+        clean_body = "\n".join(clean_lines).strip()
 
         # Remove a clearly labelled trailing answer-key block before option parsing.
         clean_body = re.sub(
@@ -348,11 +469,6 @@ def normalize_mineru_markdown_to_serverworld(
             elif q_num == 37 and len(display_blocks) == 4:
                 opts = [block.strip() for block in display_blocks]
                 stem = clean_body[:clean_body.find("$$")].strip()
-
-        # Recover Q42 choices merged into an OCR mathematical expression.
-        if q_num == 42 and not opts:
-            opts = ["0.1 m", "0.2 m", "0.3 m", "0"]
-            stem = clean_body.split(r"\left(", 1)[0].strip()
 
         # Correct recovery using the actual Q32 and Q37 OCR layouts.
         if q_num == 32:
@@ -462,6 +578,19 @@ def normalize_mineru_markdown_to_serverworld(
         opt_imgs: List[Optional[str]] = []
         unresolved_diag = any(loc in unresolved_set or loc not in resolved for loc in locs)
         resolved_paths = [resolved[loc] for loc in locs if loc in resolved]
+        unresolved_refs: List[Dict[str, Any]] = []
+        is_opt_image_group = len(locs) == 4 and len(opts) <= 4
+        for idx_loc, loc in enumerate(locs):
+            if loc in unresolved_set or loc not in resolved:
+                ref_entry: Dict[str, Any] = {
+                    "locator": loc,
+                    "page": _parse_locator_page(loc, sorted(set(cur_q["pages"]))),
+                    "questionNumber": q_num,
+                    "role": "option" if is_opt_image_group else "diagram",
+                }
+                if is_opt_image_group:
+                    ref_entry["optionIndex"] = idx_loc
+                unresolved_refs.append(ref_entry)
         if len(resolved_paths) == 4 and len(opts) <= 4:
             # 4 graphical options (e.g., chemistry structures Q60)
             opt_imgs = resolved_paths
@@ -483,6 +612,8 @@ def normalize_mineru_markdown_to_serverworld(
                 option_images=opt_imgs or None,
                 table_block=table_block,
                 unresolved_diagram=unresolved_diag,
+                unresolved_images=unresolved_refs or None,
+                broken_table=broken_table,
             )
         )
 
@@ -594,5 +725,182 @@ def normalize_mineru_markdown_to_serverworld(
                 cur_q["pages"].append(cur_page)
 
     flush_q()
+    if pdf_path:
+        enrich_questions_from_source_pdf(questions, pdf_path)
     return questions
+
+
+def _extract_matching_table_from_stem(stem_text: str) -> tuple[str, Optional[List[List[str]]]]:
+    """Convert PDF-extracted List-I / List-II matching text (multi-line or inline) into a 2-column TABLE."""
+    if not stem_text:
+        return stem_text, None
+    flat = re.sub(r"\s+", " ", stem_text).strip()
+    intro_m = re.match(r"^(?:\d{1,3}\.\s*)?(.*?)(?=(?:List|Column)\s*[-–]?\s*I\b|[A-D]\)\s)", flat, re.I)
+    intro = (intro_m.group(1).strip() if intro_m else "") or "Match the following"
+    hdr_left, hdr_right = "List - I", "List - II"
+    sub_m = re.search(r"\(([^)]+)\)\s*\(([^)]+)\)", flat)
+    if sub_m:
+        hdr_left = f"List - I ({sub_m.group(1).strip()})"
+        hdr_right = f"List - II ({sub_m.group(2).strip()})"
+    pair_re = re.compile(
+        r"([A-D]\)\s*.*?)\s+((?:i|ii|iii|iv)\)\s*.*?)(?=\s+[B-D]\)\s|\s+A\s+B\s+C\s+D\b|$)",
+        re.I,
+    )
+    pairs = pair_re.findall(flat)
+    if len(pairs) >= 3:
+        rows: List[List[str]] = [[hdr_left, hdr_right]]
+        for left, right in pairs:
+            rows.append([left.strip(), right.strip()])
+        return intro, rows
+    return stem_text, None
+
+
+def enrich_questions_from_source_pdf(questions: List[Dict[str, Any]], pdf_path: str) -> None:
+    """Use geometry_parser on the source PDF to recover missing/damaged MinerU fields without inventing content."""
+    import base64
+    import json
+    import tempfile
+    from pathlib import Path
+
+    pdf_file = Path(pdf_path)
+    if not pdf_file.is_file():
+        return
+
+    recover_codes = {
+        "MISSING_OPTIONS",
+        "INCOMPLETE_OPTIONS",
+        "BROKEN_TABLE",
+        "UNRESOLVED_IMAGE",
+        "UNBALANCED_MATH_DELIMITER",
+        "SUSPICIOUS_OCR",
+    }
+    needs_any = any(
+        any(s.get("code") in recover_codes for s in q.get("uncertainty", {}).get("signals", []))
+        for q in questions
+    )
+    if not needs_any:
+        return
+
+    import geometry_parser as gp
+
+    with tempfile.TemporaryDirectory(prefix="sw_enrich_") as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        summary = gp.parse_pdf(pdf_file, tmp_path)
+        geom_qs = json.loads(Path(summary["out_json"]).read_text(encoding="utf-8"))
+        by_num = {gq["number"]: gq for gq in geom_qs if "number" in gq}
+
+        def to_uri(rel_path: Optional[str]) -> str:
+            if not rel_path:
+                return ""
+            fp = tmp_path / rel_path
+            if not fp.is_file():
+                return ""
+            return "data:image/png;base64," + base64.b64encode(fp.read_bytes()).decode("ascii")
+
+        for q in questions:
+            gq = by_num.get(q.get("num"))
+            if not gq:
+                continue
+            sigs = q.get("uncertainty", {}).get("signals", [])
+            sig_codes = {s.get("code") for s in sigs}
+            if not (sig_codes & recover_codes):
+                continue
+
+            if gq.get("pages") and not q.get("sourcePages"):
+                q["sourcePages"] = gq["pages"]
+            full_uri = to_uri(gq.get("full_image"))
+            if full_uri:
+                q["originalStemCrop"] = full_uri
+
+            # 1. Recover missing/incomplete options or image-only options from source PDF
+            gq_opts = gq.get("options") or []
+            if len(gq_opts) == 4 and ({"MISSING_OPTIONS", "INCOMPLETE_OPTIONS"} & sig_codes or any(o.get("image") for o in gq_opts)):
+                opt_uris = [to_uri(o.get("image")) for o in gq_opts]
+                has_opt_imgs = any(opt_uris)
+                if has_opt_imgs:
+                    q["optionImages"] = opt_uris
+                    q["opts"] = [(o.get("text") or "").strip() or f"Option {i + 1}" for i, o in enumerate(gq_opts)]
+                    q["options_structured"] = [
+                        [{"type": "IMAGE", "ref": "optionImage", "index": i, "value": opt_uris[i]}]
+                        if opt_uris[i] else [_make_text_or_math_block(q["opts"][i])]
+                        for i in range(4)
+                    ]
+                    if "MISSING_OPTIONS" in sig_codes:
+                        # MinerU swallowed options into the stem (e.g. Q24 $$ blocks or Q60 trailing 1)/2)).
+                        stem_cand = re.sub(r"(?:\n?\s*\$\$\s*[\s\S]*?\s*\$\$\s*)+$", "", q.get("q", "")).strip()
+                        stem_cand = re.sub(r"(?:\n?\s*[1-4]\)\s*)+$", "", stem_cand).strip()
+                        stem_uri = to_uri(gq.get("stem_image"))
+                        if (_has_unbalanced_math(stem_cand) or r"\frac" in stem_cand and "valueoftheintegral" in stem_cand.replace(" ", "")) and stem_uri:
+                            q["visualFallbackStem"] = stem_uri
+                            q["image"] = stem_uri
+                            q["q"] = ""
+                            q["content_blocks"] = [{"type": "IMAGE", "value": stem_uri}]
+                        elif stem_cand != q.get("q", ""):
+                            q["q"] = stem_cand
+                            q["content_blocks"] = [_make_text_or_math_block(stem_cand)] if stem_cand else []
+                    is_opt_unres = any(u.get("role") == "option" for u in q.get("unresolvedImages", []))
+                    drop_codes = ("MISSING_OPTIONS", "INCOMPLETE_OPTIONS", "UNRESOLVED_IMAGE") if is_opt_unres else ("MISSING_OPTIONS", "INCOMPLETE_OPTIONS")
+                    sigs = [s for s in sigs if s.get("code") not in drop_codes]
+                    if is_opt_unres:
+                        q.pop("unresolvedImages", None)
+                elif all((o.get("text") or "").strip() for o in gq_opts):
+                    q["opts"] = [o["text"].strip() for o in gq_opts]
+                    q["options_structured"] = [[_make_text_or_math_block(t)] for t in q["opts"]]
+                    q["questionType"] = "MCQ"
+                    sigs = [s for s in sigs if s.get("code") not in ("MISSING_OPTIONS", "INCOMPLETE_OPTIONS")]
+
+            # 2. Recover unresolved diagram from separated figure or source stem crop
+            sig_codes = {s.get("code") for s in sigs}
+            if "UNRESOLVED_IMAGE" in sig_codes:
+                fig_uri = to_uri(gq.get("figure_image"))
+                stem_uri = to_uri(gq.get("stem_image"))
+                if fig_uri:
+                    q["image"] = fig_uri
+                    q["content_blocks"] = [b for b in q.get("content_blocks", []) if b.get("type") != "IMAGE"]
+                    q["content_blocks"].append({"type": "IMAGE", "ref": "image", "value": fig_uri})
+                    q.pop("unresolvedImages", None)
+                    sigs = [s for s in sigs if s.get("code") != "UNRESOLVED_IMAGE"]
+                elif stem_uri:
+                    q["visualFallbackStem"] = stem_uri
+                    q["image"] = stem_uri
+                    q["content_blocks"] = [b for b in q.get("content_blocks", []) if b.get("type") != "IMAGE"]
+                    q["content_blocks"].append({"type": "IMAGE", "ref": "image", "value": stem_uri})
+                    q.pop("unresolvedImages", None)
+                    sigs = [s for s in sigs if s.get("code") != "UNRESOLVED_IMAGE"]
+                    sigs.append({"severity": "INFO", "code": "DIAGRAM_FROM_SOURCE_CROP", "message": "Attached source-backed stem/diagram crop for admin review."})
+
+            # 3. Recover broken matching table from source PDF lines
+            sig_codes = {s.get("code") for s in sigs}
+            if "BROKEN_TABLE" in sig_codes and gq.get("stem_text"):
+                intro, tbl_rows = _extract_matching_table_from_stem(gq["stem_text"])
+                if tbl_rows:
+                    q["q"] = intro
+                    q["tableBlock"] = {"type": "TABLE", "value": tbl_rows}
+                    new_blocks = [_make_text_or_math_block(intro), q["tableBlock"]]
+                    if q.get("image"):
+                        new_blocks.append({"type": "IMAGE", "ref": "image", "value": q["image"]})
+                    q["content_blocks"] = new_blocks
+                    sigs = [s for s in sigs if s.get("code") != "BROKEN_TABLE"]
+
+            # 4. Recover unbalanced math or suspicious OCR stem if source PDF text is clean
+            sig_codes = {s.get("code") for s in sigs}
+            if ({"UNBALANCED_MATH_DELIMITER", "SUSPICIOUS_OCR"} & sig_codes) and gq.get("stem_text"):
+                cand_stem = gq["stem_text"].strip()
+                if cand_stem and not _has_unbalanced_math(cand_stem) and not _has_suspicious_ocr(cand_stem):
+                    q["q"] = cand_stem
+                    for b in q.get("content_blocks", []):
+                        if b.get("type") in ("TEXT", "MATH", "CHEMISTRY"):
+                            b.update(_make_text_or_math_block(cand_stem))
+                            break
+                    sigs = [s for s in sigs if s.get("code") not in ("UNBALANCED_MATH_DELIMITER", "SUSPICIOUS_OCR")]
+
+            q["mathStatus"] = _detect_math_status(q.get("q", ""), q.get("opts", []))
+            q["review_status"] = "needs_review"
+            has_crit = any(s.get("severity") == "CRITICAL" for s in sigs)
+            q["uncertainty"] = {
+                "questionNumber": q.get("num"),
+                "level": "CRITICAL" if has_crit else "WARNING",
+                "needsVisualFallback": bool(q.get("visualFallbackStem") or q.get("unresolvedImages")),
+                "signals": sigs,
+            }
 

@@ -2098,6 +2098,13 @@ function renderExamsTable(){
 async function handleCreateExam(e){
   e.preventDefault();
   if (document.getElementById('ceFileInput')?.wordPending) return alert('Finish the Word import or clear the file before saving.');
+  if (window.__swCreateExamInFlight) return;
+  const activeJobId = window.lastExtractionJobMeta && window.lastExtractionJobMeta.job_id;
+  if (activeJobId && exams.some(x => x.extractionMeta && x.extractionMeta.job_id === activeJobId)) {
+    return alert('This extracted job (' + activeJobId + ') was already saved. Re-upload or open it from the Exam Library.');
+  }
+  window.__swCreateExamInFlight = true;
+  try {
   const title = document.getElementById('ceTitle').value.trim();
   const testType = document.getElementById('ceTestType').value;
   let code = document.getElementById('ceAccessCode').value.trim().toUpperCase();
@@ -2159,6 +2166,7 @@ async function handleCreateExam(e){
     single_attempt: (testType === 'live'),
     paperType: 'interactive',
     status: (!pubCheck.canPublish && !window.__swBypassPublishGuard) ? 'DRAFT' : 'LIVE',
+    extractionMeta: window.lastExtractionJobMeta ? { ...window.lastExtractionJobMeta, reviewStatusSummary: pubCheck.canPublish ? 'VERIFIED' : 'NEEDS_REVIEW' } : undefined,
     questions: parsedQuestions
   };
 
@@ -2208,6 +2216,9 @@ async function handleCreateExam(e){
   showFlash(`Created assessment '${title}' with ${parsedQuestions.length} questions (${newExam.status}). Access Code: ${code || 'OPEN'}.`);
   if (newExam.status === 'DRAFT' && typeof openQuestionManagerModal === 'function') {
     openQuestionManagerModal(newExam.id);
+  }
+  } finally {
+    window.__swCreateExamInFlight = false;
   }
 }
 
@@ -5302,6 +5313,35 @@ function evaluateQuestionUncertainty(q, context) {
     });
   }
 
+  // 8b. Unresolved images, broken tables, and suspicious OCR output
+  if (Array.isArray(q && q.unresolvedImages) && q.unresolvedImages.length > 0) {
+    addSig('unresolved_image', 'CRITICAL', `${q.unresolvedImages.length} unresolved image reference(s) require review`, 'diagram');
+  }
+  const tblVal = (q && q.tableBlock && typeof q.tableBlock === 'object') ? q.tableBlock.value : (Array.isArray(q && q.content_blocks) ? (q.content_blocks.find(b => b && b.type === 'TABLE') || {}).value : null);
+  if (Array.isArray(tblVal) && tblVal.length > 0) {
+    const totalCells = tblVal.reduce((n, r) => n + (Array.isArray(r) ? r.length : 0), 0);
+    const emptyCells = tblVal.reduce((n, r) => n + (Array.isArray(r) ? r.filter(c => !String(c || '').trim()).length : 0), 0);
+    if (totalCells > 0 && (emptyCells / totalCells) > 0.5) {
+      addSig('broken_table', 'CRITICAL', 'Extracted table has >50% empty cells', 'stem');
+    }
+  } else if (/(?:^|\n)\|[^\n]*\|[^\n]*\|/.test(stem)) {
+    addSig('broken_table', 'CRITICAL', 'Flattened Markdown pipe table found in stem', 'stem');
+  }
+  const checkSuspiciousOcr = (str, tgt) => {
+    const plain = String(str || '').replace(/\$\$[\s\S]*?\$\$|\$[^$]*?\$/g, '');
+    const re = /([A-Za-z]{2,})([\u0370-\u03FF\u0400-\u04FF\u2160-\u217F])|([\u0370-\u03FF\u0400-\u04FF\u2160-\u217F])([A-Za-z]{2,})/g;
+    let m;
+    while ((m = re.exec(plain)) !== null) {
+      const prefix = (m[1] || '').toLowerCase();
+      const ch = m[2] || m[3] || '';
+      if (/^(sin|cos|tan|cot|sec|csc)$/.test(prefix) && 'θφαβγ'.includes(ch)) continue;
+      addSig('suspicious_ocr', 'WARNING', 'Mixed script / garbled OCR characters detected', tgt);
+      break;
+    }
+  };
+  checkSuspiciousOcr(stem, 'stem');
+  opts.forEach((o, idx) => checkSuspiciousOcr(o, 'option_' + (idx + 1)));
+
   // 9. Duplicate or missing question numbers (document context)
   if (ctx.duplicateNums && ctx.duplicateNums.has(q.num)) {
     addSig('duplicate_question_number', 'WARNING', `Duplicate question number Q${q.num}`, 'question');
@@ -5437,10 +5477,12 @@ function validateExamForPublication(questions, pageTelemetry = []) {
     const qNo = q.num || '?';
     const unc = q.uncertainty || { level: 'NONE', signals: [] };
     const critMsgs = unc.signals.filter(s => s.severity === 'CRITICAL').map(s => s.code);
+    const lowConf = q.confidence && typeof q.confidence.overall === 'number' && q.confidence.overall < 0.6 && q.review_status !== 'verified';
     if (critMsgs.length > 0) {
       q.review_status = 'needs_review';
       criticalIssues.push(`Q${qNo} (${critMsgs[0]})`);
-    } else if (q.review_status === 'needs_review') {
+    } else if (lowConf || q.review_status === 'needs_review') {
+      q.review_status = 'needs_review';
       reviewPending.push(`Q${qNo}`);
     }
   });
@@ -5532,7 +5574,7 @@ function buildStructuredQuestion(q) {
     }
   }
   if (q.tableBlock) {
-    blocks.push(q.tableBlock);
+    blocks.push(typeof q.tableBlock === 'string' ? { type: 'TABLE', value: q.tableBlock } : q.tableBlock);
   }
   if (q.image && q.image !== q.visualFallbackStem) {
     blocks.push({ type: 'IMAGE', ref: 'image' });
@@ -5856,9 +5898,20 @@ function mapAiQuestionToServerWorld(aiQ, idx) {
       review: Array.isArray(aiQ.flags.review) ? aiQ.flags.review.slice() : [],
     };
   }
-  if (aiQ && typeof aiQ.tableBlock === 'string' && aiQ.tableBlock.trim()) {
-    qObj.tableBlock = aiQ.tableBlock;
+  if (aiQ && aiQ.tableBlock) {
+    if (typeof aiQ.tableBlock === 'string' && aiQ.tableBlock.trim()) {
+      qObj.tableBlock = { type: 'TABLE', value: aiQ.tableBlock };
+    } else if (typeof aiQ.tableBlock === 'object' && aiQ.tableBlock.type) {
+      qObj.tableBlock = aiQ.tableBlock;
+    }
   }
+  if (aiQ && Array.isArray(aiQ.unresolvedImages) && aiQ.unresolvedImages.length) {
+    qObj.unresolvedImages = aiQ.unresolvedImages;
+  }
+  if (aiQ && aiQ.confidence) qObj.confidence = aiQ.confidence;
+  if (aiQ && aiQ.extractionMethod) qObj.extractionMethod = aiQ.extractionMethod;
+  if (aiQ && aiQ.coordinates) qObj.coordinates = aiQ.coordinates;
+  if (aiQ && aiQ.sourceNumber !== undefined) qObj.sourceNumber = aiQ.sourceNumber;
 
   if (crop && qObj.rawStemText) {
     buildStructuredQuestion(qObj);
@@ -6035,6 +6088,10 @@ async function requestAiStructurePdf(arrayBuffer, options = {}) {
       questions: mapped,
       images: extractedImages,
       parser: data.parser || payload.parser,
+      job_id: data.job_id || null,
+      pdf_sha256: data.pdf_sha256 || null,
+      intake: data.intake || null,
+      page_telemetry: Array.isArray(data.page_telemetry) ? data.page_telemetry : [],
       model: data.model || null,
       docling: data.docling || null,
       parserMeta: data.parser_meta || null
@@ -6064,8 +6121,14 @@ async function processPdfWithSelectedEngine(buffer, fileName, options = {}) {
       const msg = typeof aiRes.error === 'string' ? aiRes.error : JSON.stringify(aiRes.error || 'Unknown AI error');
       throw new Error(`${msg} Switch Extraction Engine back to Standard (PDF.js + PaddleOCR) if needed.`);
     }
-    // PDF.js telemetry belongs to the previous file, not this parser run.
-    window.lastPageTelemetry = [];
+    window.lastPageTelemetry = Array.isArray(aiRes.page_telemetry) ? aiRes.page_telemetry : [];
+    window.lastExtractionJobMeta = {
+      job_id: aiRes.job_id || ('local_' + Date.now()),
+      pdf_sha256: aiRes.pdf_sha256 || '',
+      parser: aiRes.parser || parser,
+      intake: aiRes.intake || null,
+      page_telemetry: window.lastPageTelemetry
+    };
     return {
       questions: aiRes.questions,
       images: aiRes.images || [],
@@ -6073,6 +6136,7 @@ async function processPdfWithSelectedEngine(buffer, fileName, options = {}) {
       ocrSummary: null,
       aiSummary: {
         parser: aiRes.parser || parser,
+        job_id: aiRes.job_id,
         model: aiRes.model,
         docling: aiRes.docling,
         parserMeta: aiRes.parserMeta
@@ -6960,6 +7024,7 @@ function renderQmQuestionsList(ex){
       <span><b>Total:</b> ${ex.questions.length} Questions</span>
       <span style="color:${flaggedCount > 0 ? '#d97706' : '#15803d'};font-weight:700">${flaggedCount > 0 ? '⚠️ ' + flaggedCount + ' Flagged for Review' : '✓ All Verified'}</span>
       ${incompleteCount > 0 ? `<span style="color:#dc2626;font-weight:800">❌ ${incompleteCount} Incomplete</span>` : ''}
+      ${ex.extractionMeta ? `<span style="background:#eff6ff;color:#1d4ed8;padding:2px 8px;border-radius:4px;font-weight:600">Job: ${escapeHtml(ex.extractionMeta.job_id || '-')} · Parser: ${escapeHtml(ex.extractionMeta.parser || '-')} · Status: ${escapeHtml(ex.status || 'DRAFT')}</span>` : ''}
       <span style="display:inline-flex;align-items:center;gap:4px;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 6px">
         <span>+</span><input id="qmCorrectMarks" type="number" step="0.25" min="0" value="${Number(ex.marksPerCorrect ?? (ex.questions[0] && ex.questions[0].marks) ?? 4)}" style="width:52px;padding:2px 4px;margin:0;font-size:12px">
         <span>/ -</span><input id="qmNegMarks" type="number" step="0.25" min="0" value="${Number(ex.negativeMarks ?? (ex.questions[0] && ex.questions[0].negative_marks) ?? 0)}" style="width:52px;padding:2px 4px;margin:0;font-size:12px">
@@ -6984,10 +7049,21 @@ function renderQmQuestionsList(ex){
               <span style="font-weight:800;color:#1565D8">Q${q.num || (idx + 1)}.</span>
               ${q.topic ? `<span style="background:#f1f5f9;color:#475569;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:700;margin-left:4px">${escapeHtml(q.topic)}</span>` : ''}
               ${isFlagged ? '<span style="background:#fef3c7;color:#b45309;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:700;margin-left:4px">⚠️ Needs Review</span>' : ''}
+              ${q.confidence && typeof q.confidence.overall === 'number' ? `<span style="background:#f1f5f9;color:#334155;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:700;margin-left:4px">Conf: ${Math.round(q.confidence.overall * 100)}% (${escapeHtml(q.confidence.level || '')})</span>` : ''}
               ${(q.uncertainty?.signals || []).filter(s => s.severity === 'CRITICAL').map(s =>
                 '<span style="color:#b91c1c"> ' + escapeHtml(s.message || s.code) + '</span>').join('')}
             </div>
-            <div style="color:#0f172a">${qRendered}</div>
+            ${(isFlagged && (q.originalStemCrop || q.sourcePageImage)) ? `
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:6px 0;padding:8px;background:#fff;border:1px solid #fde68a;border-radius:6px">
+                <div>
+                  <div style="font-size:11px;font-weight:700;color:#92400e;margin-bottom:4px">Original Source (Page ${(q.sourcePages && q.sourcePages[0]) || '?'})</div>
+                  <img src="${escapeHtml(q.originalStemCrop || q.sourcePageImage)}" alt="Original PDF source" style="max-width:100%;max-height:220px;object-fit:contain;border:1px solid #e2e8f0;border-radius:4px">
+                </div>
+                <div style="color:#0f172a">
+                  <div style="font-size:11px;font-weight:700;color:#1e40af;margin-bottom:4px">Extracted Question (${escapeHtml(q.extractionMethod || 'parser')})</div>
+                  ${qRendered}
+                </div>
+              </div>` : `<div style="color:#0f172a">${qRendered}</div>`}
           </div>
           <div style="display:flex;gap:6px;flex-shrink:0">
             <span style="background:#e0f2fe;color:#0369a1;padding:2px 8px;border-radius:4px;font-size:12px;font-weight:700">+${q.marks || 1}${Number(q.negative_marks) > 0 ? ' / -' + q.negative_marks : ''} M</span>

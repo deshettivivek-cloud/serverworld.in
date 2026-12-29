@@ -18,6 +18,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -27,8 +29,10 @@ from fastapi import BackgroundTasks, FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+import general_extractor
 import geometry_parser
 import normalizer
+import pdf_intake
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +52,31 @@ MINERU_STOP_TIMEOUT_SEC = 60
 _mineru_lock = threading.Lock()
 _mineru_waiters_lock = threading.Lock()
 _mineru_waiters = 0
+_jobs_lock = threading.Lock()
+_jobs: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+MAX_STORED_JOBS = 200
+
+
+def _record_job(job_id: str, **fields: Any) -> Dict[str, Any]:
+    with _jobs_lock:
+        entry = _jobs.get(job_id, {"job_id": job_id, "created_at": int(time.time() * 1000)})
+        entry.update(fields)
+        entry["updated_at"] = int(time.time() * 1000)
+        _jobs[job_id] = entry
+        _jobs.move_to_end(job_id)
+        while len(_jobs) > MAX_STORED_JOBS:
+            _jobs.popitem(last=False)
+        return dict(entry)
+
+
+def _ensure_question_metadata(questions: List[Dict[str, Any]], default_engine: str) -> None:
+    for q in questions:
+        if not q.get("extractionMethod"):
+            q["extractionMethod"] = default_engine
+        if not q.get("confidence"):
+            q["confidence"] = general_extractor._compute_confidence(q, q["extractionMethod"])
+        if not q.get("review_status"):
+            q["review_status"] = "needs_review"
 
 IMAGE_LOCATOR_RE = re.compile(r"!\[([^\]]*)\]\((doc:[^)\s]+)\)")
 
@@ -161,6 +190,95 @@ def health() -> Dict[str, Any]:
     return {"ok": True, "mineru_bin": MINERU_BIN, "secret_configured": bool(CLOUD_SECRET)}
 
 
+@app.get("/jobs/{job_id}")
+def get_job_status(job_id: str, authorization: Optional[str] = Header(default=None)) -> Any:
+    _verify_auth(authorization)
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return {"success": True, "job": job}
+
+
+@app.post("/extract")
+def extract_pdf_auto(
+    req: StructureRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Any:
+    """Unified PDF intake, classification, geometry/general extraction, and validation."""
+    _verify_auth(authorization)
+    t0 = time.time()
+    job_id = "job_" + uuid.uuid4().hex[:12]
+
+    raw_b64 = (req.pdf_base64 or "").strip()
+    if raw_b64.startswith("data:"):
+        comma = raw_b64.find(",")
+        if comma == -1:
+            return JSONResponse(status_code=400, content={"success": False, "job_id": job_id, "error_code": "INVALID_DATA_URI", "error": "Invalid PDF data URI."})
+        raw_b64 = raw_b64[comma + 1:]
+
+    try:
+        pdf_bytes = base64.b64decode(raw_b64, validate=True)
+    except Exception:
+        return JSONResponse(status_code=400, content={"success": False, "job_id": job_id, "error_code": "INVALID_BASE64", "error": "Invalid Base64 PDF payload."})
+
+    try:
+        intake = pdf_intake.validate_and_classify_pdf(pdf_bytes, max_bytes=MAX_PDF_BYTES)
+    except pdf_intake.PdfIntakeError as exc:
+        _record_job(job_id, status="FAILED", error_code=exc.code, error=exc.message)
+        return JSONResponse(status_code=exc.status_code, content={"success": False, "job_id": job_id, "error_code": exc.code, "error": exc.message})
+
+    _record_job(job_id, status="PROCESSING", pdf_sha256=intake["pdf_sha256"], page_count=intake["page_count"], intake=intake)
+
+    with tempfile.TemporaryDirectory(prefix="sw_vps_extract_") as tmp:
+        tmp_dir = Path(tmp)
+        pdf_path = tmp_dir / "input.pdf"
+        out_dir = tmp_dir / "out"
+        pdf_path.write_bytes(pdf_bytes)
+
+        no_scanned = intake["classifications"]["SCANNED"] == 0
+        used_parser = "general"
+        questions: List[Dict[str, Any]] = []
+        page_telemetry: List[Dict[str, Any]] = []
+
+        if no_scanned and req.parser not in ("general",):
+            try:
+                summary = geometry_parser.parse_pdf(pdf_path, out_dir)
+                if summary["question_count"] >= 2 and not (summary["answer_key"] == "present" and summary["answers_parsed"] == 0):
+                    raw_questions = json.loads(Path(summary["out_json"]).read_text(encoding="utf-8"))
+                    questions = [_geometry_question_to_serverworld(gq, out_dir) for gq in raw_questions]
+                    used_parser = "geometry"
+                    page_telemetry = [{**p, "engine": "geometry_parser"} for p in intake["pages"]]
+            except Exception as exc:
+                logger.info("Geometry parser fallback to general_extractor for %s: %s", job_id, exc)
+
+        if not questions:
+            gen = general_extractor.extract_pdf_general(pdf_path, intake)
+            questions = gen["questions"]
+            page_telemetry = gen["page_telemetry"]
+            used_parser = "general"
+
+        _ensure_question_metadata(questions, used_parser)
+        _record_job(
+            job_id,
+            status="COMPLETED",
+            parser_used=used_parser,
+            question_count=len(questions),
+            page_telemetry=page_telemetry,
+        )
+        return {
+            "success": True,
+            "schema_version": "2.0",
+            "job_id": job_id,
+            "pdf_sha256": intake["pdf_sha256"],
+            "parser": used_parser,
+            "elapsed_ms": int((time.time() - t0) * 1000),
+            "intake": intake,
+            "page_telemetry": page_telemetry,
+            "questions": questions,
+        }
+
+
 @app.post("/structure")
 def structure_pdf(
     req: StructureRequest,
@@ -188,6 +306,16 @@ def structure_pdf(
 
     if not pdf_bytes.startswith(b"%PDF-"):
         return {"success": False, "error": "Uploaded payload is not a valid PDF."}
+
+    job_id = "job_" + uuid.uuid4().hex[:12]
+    try:
+        intake = pdf_intake.validate_and_classify_pdf(pdf_bytes, max_bytes=MAX_PDF_BYTES)
+    except pdf_intake.PdfIntakeError as exc:
+        if exc.code in ("ENCRYPTED_PDF", "PAGE_LIMIT_EXCEEDED", "EMPTY_PDF"):
+            _record_job(job_id, status="FAILED", error_code=exc.code, error=exc.message)
+            return JSONResponse(status_code=exc.status_code, content={"success": False, "job_id": job_id, "error_code": exc.code, "error": exc.message})
+        intake = {"ok": False, "pdf_sha256": "", "byte_size": len(pdf_bytes), "page_count": 0, "classifications": {}, "pages": [], "warning": exc.message}
+    _record_job(job_id, status="PROCESSING", pdf_sha256=intake.get("pdf_sha256", ""), page_count=intake.get("page_count", 0), parser_used=req.parser)
 
     with _mineru_waiters_lock:
         _mineru_waiters += 1
@@ -291,11 +419,19 @@ def structure_pdf(
                 resolved_images=data_uri_map,
                 unresolved_images=img_info["unresolved"],
             )
+            normalizer.enrich_questions_from_source_pdf(questions, str(pdf_path))
+            _ensure_question_metadata(questions, "mineru")
+            _record_job(job_id, status="COMPLETED", parser_used="mineru", question_count=len(questions))
 
             return {
                 "success": True,
+                "schema_version": "2.0",
+                "job_id": job_id,
+                "pdf_sha256": intake["pdf_sha256"],
                 "parser": "mineru",
                 "elapsed_ms": int((time.time() - t0) * 1000),
+                "intake": intake,
+                "page_telemetry": [{**p, "engine": "mineru"} for p in intake["pages"]],
                 "parser_meta": {
                     "pages_parsed": used_pages,
                     "timed_out_full": timed_out_full,
@@ -717,6 +853,16 @@ def parse_geometry_pdf(req: StructureRequest, authorization: Optional[str] = Hea
     if not pdf_bytes.startswith(b"%PDF-"):
         return {"success": False, "error": "Uploaded payload is not a valid PDF."}
 
+    job_id = "job_" + uuid.uuid4().hex[:12]
+    try:
+        intake = pdf_intake.validate_and_classify_pdf(pdf_bytes, max_bytes=MAX_PDF_BYTES)
+    except pdf_intake.PdfIntakeError as exc:
+        if exc.code in ("ENCRYPTED_PDF", "PAGE_LIMIT_EXCEEDED", "EMPTY_PDF"):
+            _record_job(job_id, status="FAILED", error_code=exc.code, error=exc.message)
+            return JSONResponse(status_code=exc.status_code, content={"success": False, "job_id": job_id, "error_code": exc.code, "error": exc.message})
+        intake = {"ok": False, "pdf_sha256": "", "byte_size": len(pdf_bytes), "page_count": 0, "classifications": {}, "pages": [], "warning": exc.message}
+    _record_job(job_id, status="PROCESSING", pdf_sha256=intake.get("pdf_sha256", ""), page_count=intake.get("page_count", 0), parser_used=req.parser)
+
     with tempfile.TemporaryDirectory(prefix="sw_vps_geom_") as tmp:
         tmp_dir = Path(tmp)
         pdf_path = tmp_dir / "input.pdf"
@@ -755,8 +901,14 @@ def parse_geometry_pdf(req: StructureRequest, authorization: Optional[str] = Hea
         if req.use_gemini and api_key:
             _gemini_transcribe_crops(sw_questions, api_key, model_name)
 
+        _ensure_question_metadata(sw_questions, "geometry")
+        job_id = "job_" + uuid.uuid4().hex[:12]
+        _record_job(job_id, status="COMPLETED", parser_used="geometry", question_count=len(sw_questions))
+
         return {
             "success": True,
+            "schema_version": "2.0",
+            "job_id": job_id,
             "parser": "geometry",
             "elapsed_ms": int((time.time() - t0) * 1000),
             "summary": {
