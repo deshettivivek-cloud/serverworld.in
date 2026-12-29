@@ -321,7 +321,7 @@ def test_parse_geometry_sample_pdf():
     opt_imgs_60 = q60.get("optionImages", [])
     assert len(opt_imgs_60) == 4
     assert all(img.startswith("data:image/png;base64,") for img in opt_imgs_60)
-    assert q60["opts"] == ["Option 1", "Option 2", "Option 3", "Option 4"]
+    assert q60["opts"] == ["", "", "", ""]
     assert "cytidine" in q60["q"].lower()
     assert "1) C" not in q60["q"]
 
@@ -449,7 +449,7 @@ def test_parse_geometry_sample_pdf():
 
     assert len(by_num[5].get("optionImages") or []) == 4
     assert all(img.startswith("data:image/png;base64,") for img in by_num[5]["optionImages"])
-    assert by_num[5]["opts"] == ["Option 1", "Option 2", "Option 3", "Option 4"]
+    assert by_num[5]["opts"] == ["", "", "", ""]
 
     assert not any(by_num[1].get("optionImages") or [])
     assert by_num[1]["opts"] == ["36", "25", "49", "16"]

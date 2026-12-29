@@ -484,3 +484,48 @@ def test_normalizer_handles_math_markers_tables_unresolved_images_and_flags():
             assert sum(1 for x in eb[qn].get("optionImages", []) if x.startswith("data:image/png;base64,")) == 4, qn
         assert eb[51]["tableBlock"]["type"] == "TABLE" and len(eb[51]["tableBlock"]["value"]) == 5
         assert eb[51]["tableBlock"]["value"][1][0].startswith("A) Sucrose")
+
+
+def test_normalizer_never_creates_option_placeholders():
+    import normalizer
+    q = normalizer.build_serverworld_question(
+        num=60,
+        q_text="Which of the following is cytidine?",
+        opts=["", "", "", ""],
+        ans=1,
+        option_images=["img1.png", "img2.png", "img3.png", "img4.png"],
+    )
+    assert q["questionType"] == "MCQ"
+    assert len(q["options_structured"]) == 4
+    for slot in q["options_structured"]:
+        assert all(not (b.get("type") == "TEXT" and str(b.get("value", "")).startswith("Option ")) for b in slot)
+
+
+def test_hybrid_enrich_matches_by_page_not_number_alone(monkeypatch, tmp_path):
+    import json
+    import normalizer
+    import geometry_parser as gp
+
+    fake_pdf = tmp_path / "sample.pdf"
+    fake_pdf.write_bytes(b"%PDF-1.4\n")
+    fake_out = tmp_path / "geom.json"
+    fake_out.write_text(json.dumps([
+        {
+            "number": 1,
+            "pages": [1],
+            "stem_text": "Unrelated physics question on page 1",
+            "options": [{"text": "10 N"}, {"text": "20 N"}, {"text": "30 N"}, {"text": "40 N"}],
+        }
+    ]), encoding="utf-8")
+
+    monkeypatch.setattr(gp, "parse_pdf", lambda *_a, **_kw: {"out_json": str(fake_out)})
+    q_page2 = normalizer.build_serverworld_question(
+        num=1,
+        q_text="Chemistry question on page 2",
+        opts=[],
+        ans=None,
+        source_pages=[2],
+    )
+    normalizer.enrich_questions_from_source_pdf([q_page2], str(fake_pdf))
+    assert q_page2["opts"] == []
+

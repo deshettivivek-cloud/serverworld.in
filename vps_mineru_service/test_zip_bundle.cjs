@@ -48,7 +48,7 @@ for (const name of [
   'readZipEntries', 'uint8ToDataUri', 'parseCsvRows', 'parseBundleFile',
   'mapAiQuestionToServerWorld', 'validateKatexString', 'evaluateQuestionUncertainty',
   'evaluateExtractionUncertainty', 'validateExamForPublication', 'generateExtractionDiagnosticReport',
-  'buildStructuredQuestion', 'formatQuestionsAsPipeText', 'renderExtractedImagesPreview',
+  'buildStructuredQuestion', 'formatQuestionsAsPipeText', 'resolveCropMetadata', 'renderExtractedImagesPreview',
   'handleCeFilePick', 'handleCreateExam', 'getExtractionEngineOptions'
 ]) load(name);
 

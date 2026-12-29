@@ -253,7 +253,7 @@
           val = o.question.optionImages[b.index] || '';
           diagRef = 'optionImages[' + b.index + ']';
         } else {
-          diagRef = typeof val === 'string' ? val : (b.ref || 'image');
+          diagRef = (typeof val === 'string' && !val.startsWith('data:')) ? val : (b.ref || 'image');
         }
 
         const src = resolveAssetSrc(val);
@@ -277,7 +277,14 @@
       } else if (type === 'MIXED' && Array.isArray(val)) {
         html += renderContentBlocksHtml(val, o);
       } else {
-        if (hasOptionImage && /^Option\s+[1-4A-D]$/i.test(String(val || '').trim())) {
+        const sVal = String(val || '').trim();
+        if (hasOptionImage && /^Option\s+[1-4A-D]$/i.test(sVal)) {
+          return;
+        }
+        if (/[\uE000-\uF8FF\uFFFD]/.test(sVal)) {
+          if (o.isOption && isAdmin && !hasOptionImage) {
+            html += '<span class="sw-opt-needs-review" style="color:#92400e;font-size:11.5px;font-style:italic">&#9888;&#65039; Option text needs review</span>';
+          }
           return;
         }
         html += renderTextOrMathHtml(val, type);
@@ -296,16 +303,17 @@
 
   function getStemCropSrc(q) {
     if (!q) return '';
-    return resolveAssetSrc(q.visualFallbackStem || q.stem_image || q.originalStemCrop || '');
+    return resolveAssetSrc(q.visualFallbackStem || q.stem_image || q.originalStemCrop || q.sourcePageImage || '');
   }
 
-  function renderSourceCropDisclosure(stemCropSrc) {
+  function renderSourceCropDisclosure(stemCropSrc, pageNum) {
     if (!stemCropSrc) return '';
+    const pageLabel = pageNum ? (' (Page ' + escHtml(pageNum) + ')') : '';
     return (
       '<details class="sw-source-crop-disclosure" style="margin-top:6px">' +
-        '<summary style="cursor:pointer;font-size:11.5px;font-weight:600;color:#475569;user-select:none">View source crop</summary>' +
+        '<summary style="cursor:pointer;font-size:11.5px;font-weight:600;color:#475569;user-select:none">View source' + pageLabel + '</summary>' +
         '<div style="margin-top:6px;padding:6px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;display:inline-block">' +
-          '<img src="' + escHtml(stemCropSrc) + '" alt="Source stem crop" style="max-width:100%;max-height:240px;width:auto;height:auto;object-fit:contain;border-radius:4px;display:block" onerror="this.closest(\'details\').style.display=\'none\'">' +
+          '<img src="' + escHtml(stemCropSrc) + '" alt="Source page crop" style="max-width:100%;max-height:240px;width:auto;height:auto;object-fit:contain;border-radius:4px;display:block" onerror="this.closest(\'details\').style.display=\'none\'">' +
         '</div>' +
       '</details>'
     );
@@ -329,9 +337,10 @@
     const rawText = q.q || q.question || q.text || '';
     const hasUsableText = isUsableStemText(rawText);
     const stemCropSrc = getStemCropSrc(q);
+    const hideStemCropInMain = !!(hasUsableText && stemCropSrc);
 
     if (Array.isArray(q.content_blocks) && q.content_blocks.length > 0) {
-      const filteredBlocks = stemCropSrc
+      const filteredBlocks = hideStemCropInMain
         ? q.content_blocks.filter(b => {
             if (!b || String(b.type || '').toUpperCase() !== 'IMAGE') return true;
             let val = b.value !== undefined ? b.value : (b.content || '');
@@ -361,8 +370,9 @@
       if (q.table && !filteredBlocks.some(b => b && String(b.type || '').toUpperCase() === 'TABLE')) {
         html += renderTableBlockHtml(q.table);
       }
-      if (isAdmin && stemCropSrc) {
-        html += renderSourceCropDisclosure(stemCropSrc);
+      const pageNum = (Array.isArray(q.sourcePages) && q.sourcePages.length > 0) ? q.sourcePages[0] : '';
+      if (isAdmin && hideStemCropInMain) {
+        html += renderSourceCropDisclosure(stemCropSrc, pageNum);
       }
       return html;
     }
@@ -380,14 +390,15 @@
       q.tables.forEach(t => { html += renderTableBlockHtml(t); });
     }
     const img = q.image || q.img || q.image_url;
-    if (img && resolveAssetSrc(img) !== stemCropSrc) {
+    if (img && (!hideStemCropInMain || resolveAssetSrc(img) !== stemCropSrc)) {
       html += renderContentBlocksHtml([{ type: 'IMAGE', value: img }], { isOption: false, isAdmin: isAdmin });
     }
     if (q.svg) {
       html += sanitizeSvgFragment(q.svg);
     }
-    if (isAdmin && stemCropSrc) {
-      html += renderSourceCropDisclosure(stemCropSrc);
+    const pageNumLegacy = (Array.isArray(q.sourcePages) && q.sourcePages.length > 0) ? q.sourcePages[0] : '';
+    if (isAdmin && hideStemCropInMain) {
+      html += renderSourceCropDisclosure(stemCropSrc, pageNumLegacy);
     }
     return html;
   }
@@ -406,10 +417,16 @@
       const txt = String(legacyText).trim();
       const hasImg = q && Array.isArray(q.optionImages) && q.optionImages[optIndex];
       if (txt && (!hasImg || !/^Option\s+[1-4A-D]$/i.test(txt))) {
-        html += renderTextOrMathHtml(txt, 'TEXT');
+        if (/[\uE000-\uF8FF\uFFFD]/.test(txt)) {
+          if (!hasImg && isAdmin) {
+            html += '<span class="sw-opt-needs-review" style="color:#92400e;font-size:11.5px;font-style:italic">&#9888;&#65039; Option text needs review</span>';
+          }
+        } else {
+          html += renderTextOrMathHtml(txt, 'TEXT');
+        }
       }
     }
-    return html || escHtml('Option ' + (optIndex + 1));
+    return html || (isAdmin ? '<span class="sw-missing-option" style="color:#b45309;font-size:12px;font-style:italic">Missing option (needs review)</span>' : '');
   }
 
   function renderMathInContainer(el) {

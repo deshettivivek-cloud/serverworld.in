@@ -3673,11 +3673,19 @@ function openQuestionManagerModal(examId){
   if(!ex.questions || ex.questions.length === 0){
     list.innerHTML = '<div style="text-align:center;padding:32px;color:#64748b">No questions added yet. Use the form above to add questions or import a CSV file.</div>';
   } else {
-    let html = '';
+    const flaggedCount = ex.questions.filter(q => q.review_status === 'needs_review').length;
+    let html = `
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:10px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:10px;font-size:12px">
+        <span><b>Total:</b> ${ex.questions.length} Questions</span>
+        <span style="color:${flaggedCount > 0 ? '#d97706' : '#15803d'};font-weight:700">${flaggedCount > 0 ? '⚠️ ' + flaggedCount + ' Flagged for Review' : '✓ All Verified'}</span>
+        <button type="button" class="btn" style="padding:4px 10px;font-size:12px;background:#fff;border:1px solid #cbd5e1;margin-left:auto" onclick="(function(){const rows=(allExamsData.find(x=>parseInt(x.id)===${examId})?.questions||[]).map((q,i)=>({questionNumber:q.num||(i+1),page:(q.sourcePages&&q.sourcePages[0])||null,extractedText:q.q||'',options:q.opts||[],attachedImages:{image:q.image||null,optionImages:q.optionImages||[]},reviewStatus:q.review_status||'verified',confidence:q.confidence||null,signals:q.uncertainty?.signals||[],extractionEngine:q.extractionMethod||'unknown'}));const b=new Blob([JSON.stringify(rows,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='extraction_diagnostics.json';a.click();})()">⬇ Diagnostics JSON</button>
+      </div>
+    `;
     const letters = ['A','B','C','D'];
     ex.questions.forEach((q, idx) => {
       const opts = q.opts || ['', '', '', ''];
-      const correctIdx = parseInt(q.ans || 0);
+      const correctIdx = (q.ans === null || q.ans === undefined || q.ans === '') ? -1 : parseInt(q.ans);
+      const isFlagged = (q.review_status === 'needs_review');
       const isBlank = (q.type === 'blank' || q.topic === 'Fill in the Blanks');
       const hasImg = !!(q.image || q.img || q.image_url);
       const imgPath = hasImg ? (q.image || q.img || q.image_url) : '';
@@ -3689,12 +3697,14 @@ function openQuestionManagerModal(examId){
         : `<div style="font-weight:600;color:#0f172a;white-space:pre-wrap">${escapeHtml(q.q)}</div>`;
 
       html += `
-        <div class="q-card-item">
+        <div class="q-card-item" style="${isFlagged ? 'border-left:4px solid #f59e0b;background:#fffbeb' : ''}">
           <div style="display:flex;justify-content:space-between;align-items:flex-start">
             <div style="flex:1;padding-right:12px">
               <div style="margin-bottom:4px">
                 <span style="font-weight:800;color:#1565D8">Q${q.num || (idx + 1)}.</span>
                 ${q.topic ? `<span style="background:#f1f5f9;color:#475569;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:700;margin-left:4px">${escapeHtml(q.topic)}</span>` : ''}
+                ${isFlagged ? '<span style="background:#fef3c7;color:#b45309;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:700;margin-left:4px">⚠️ Needs Review</span>' : ''}
+                ${(q.uncertainty?.signals || []).map(s => `<span style="display:inline-block;background:${s.severity === 'CRITICAL' ? '#fee2e2' : '#fef3c7'};color:${s.severity === 'CRITICAL' ? '#b91c1c' : '#92400e'};padding:1px 6px;border-radius:4px;font-size:11px;font-weight:600;margin-left:4px">${escapeHtml(s.message || s.code)}</span>`).join('')}
               </div>
               <div style="color:#0f172a;font-weight:600">${qRendered}</div>
               <div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap">

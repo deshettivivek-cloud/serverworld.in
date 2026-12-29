@@ -71,7 +71,7 @@ vm.runInContext(read('assets/sw_question_renderer.js'), env);
 for (const fn of [
   'validateKatexString', 'evaluateQuestionUncertainty', 'evaluateExtractionUncertainty',
   'validateExamForPublication', 'generateExtractionDiagnosticReport', 'buildStructuredQuestion',
-  'formatQuestionsAsPipeText', 'renderExtractedImagesPreview', 'mapAiQuestionToServerWorld',
+  'formatQuestionsAsPipeText', 'resolveCropMetadata', 'renderExtractedImagesPreview', 'mapAiQuestionToServerWorld',
   'getExtractionEngineOptions', 'requestAiStructurePdf', 'processPdfWithSelectedEngine',
   'formatAiEngineStatusNote', 'handleCeFilePick', 'handleCreateExam', 'verifyNonCriticalQmQuestions'
 ]) {

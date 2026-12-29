@@ -258,8 +258,11 @@ def build_serverworld_question(
     extra_warnings: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     clean_q = q_text.strip()
-    clean_opts = [o.strip() for o in opts if o and o.strip()]
-    q_type = question_type or ("MCQ" if len(clean_opts) >= 2 else "DESCRIPTIVE")
+    opt_imgs = option_images or []
+    raw_opts = [str(o or "").strip() for o in opts]
+    clean_opts = [o for o in raw_opts if o]
+    has_opt_imgs = sum(1 for x in opt_imgs if x) >= 2
+    q_type = question_type or ("MCQ" if (len(clean_opts) >= 2 or has_opt_imgs) else "DESCRIPTIVE")
 
     structured_table = None
     if table_block:
@@ -274,15 +277,14 @@ def build_serverworld_question(
         content_blocks.append({"type": "IMAGE", "ref": "image", "value": image_path})
 
     options_structured: List[List[Dict[str, Any]]] = []
-    opt_imgs = option_images or []
-    for idx, txt in enumerate(clean_opts):
+    slot_count = max(len(raw_opts), len(opt_imgs))
+    for idx in range(slot_count):
+        txt = raw_opts[idx] if idx < len(raw_opts) else ""
         ob: List[Dict[str, Any]] = []
         if idx < len(opt_imgs) and opt_imgs[idx]:
             ob.append({"type": "IMAGE", "ref": "optionImage", "index": idx, "value": opt_imgs[idx]})
-        if txt and not (idx < len(opt_imgs) and opt_imgs[idx] and re.match(r"^Option\s+[1-6A-F]$", txt, re.I)):
+        if txt and not re.match(r"^Option\s+[1-6A-F]$", txt, re.I):
             ob.append(_make_text_or_math_block(txt))
-        if not ob:
-            ob.append({"type": "TEXT", "value": f"Option {idx + 1}"})
         options_structured.append(ob)
 
     signals: List[Dict[str, str]] = [
@@ -595,7 +597,7 @@ def normalize_mineru_markdown_to_serverworld(
             # 4 graphical options (e.g., chemistry structures Q60)
             opt_imgs = resolved_paths
             if not opts:
-                opts = [f"Option {i + 1}" for i in range(4)]
+                opts = ["", "", "", ""]
         elif resolved_paths:
             img_path = resolved_paths[0]
 
@@ -787,7 +789,30 @@ def enrich_questions_from_source_pdf(questions: List[Dict[str, Any]], pdf_path: 
         tmp_path = Path(tmp_dir)
         summary = gp.parse_pdf(pdf_file, tmp_path)
         geom_qs = json.loads(Path(summary["out_json"]).read_text(encoding="utf-8"))
-        by_num = {gq["number"]: gq for gq in geom_qs if "number" in gq}
+        def _tok(s: str) -> set[str]:
+            return set(re.findall(r"[a-z0-9]+", (s or "").lower()))
+
+        def _match_geometry_question(q_item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+            q_num = q_item.get("num")
+            q_pages = set(q_item.get("sourcePages") or [])
+            q_tokens = _tok(q_item.get("q", ""))
+            best_gq = None
+            best_score = -1.0
+            for gq_cand in geom_qs:
+                gq_pages = set(gq_cand.get("pages") or [])
+                if q_pages and gq_pages and not (q_pages & gq_pages):
+                    continue
+                num_match = (q_num is not None and gq_cand.get("number") == q_num)
+                gq_tokens = _tok(gq_cand.get("stem_text", ""))
+                union = q_tokens | gq_tokens
+                sim = (len(q_tokens & gq_tokens) / len(union)) if union else 0.0
+                if not num_match and sim < 0.35:
+                    continue
+                score = (10.0 if num_match else 0.0) + (5.0 if (q_pages and gq_pages and (q_pages & gq_pages)) else 0.0) + (8.0 * sim)
+                if score > best_score:
+                    best_score = score
+                    best_gq = gq_cand
+            return best_gq
 
         def to_uri(rel_path: Optional[str]) -> str:
             if not rel_path:
@@ -798,7 +823,7 @@ def enrich_questions_from_source_pdf(questions: List[Dict[str, Any]], pdf_path: 
             return "data:image/png;base64," + base64.b64encode(fp.read_bytes()).decode("ascii")
 
         for q in questions:
-            gq = by_num.get(q.get("num"))
+            gq = _match_geometry_question(q)
             if not gq:
                 continue
             sigs = q.get("uncertainty", {}).get("signals", [])
@@ -819,10 +844,13 @@ def enrich_questions_from_source_pdf(questions: List[Dict[str, Any]], pdf_path: 
                 has_opt_imgs = any(opt_uris)
                 if has_opt_imgs:
                     q["optionImages"] = opt_uris
-                    q["opts"] = [(o.get("text") or "").strip() or f"Option {i + 1}" for i, o in enumerate(gq_opts)]
+                    q["opts"] = [
+                        "" if re.match(r"^Option\s+[1-4A-D]$", (o.get("text") or "").strip(), re.I) else (o.get("text") or "").strip()
+                        for o in gq_opts
+                    ]
                     q["options_structured"] = [
                         [{"type": "IMAGE", "ref": "optionImage", "index": i, "value": opt_uris[i]}]
-                        if opt_uris[i] else [_make_text_or_math_block(q["opts"][i])]
+                        if opt_uris[i] else ([_make_text_or_math_block(q["opts"][i])] if q["opts"][i] else [])
                         for i in range(4)
                     ]
                     if "MISSING_OPTIONS" in sig_codes:
@@ -830,7 +858,9 @@ def enrich_questions_from_source_pdf(questions: List[Dict[str, Any]], pdf_path: 
                         stem_cand = re.sub(r"(?:\n?\s*\$\$\s*[\s\S]*?\s*\$\$\s*)+$", "", q.get("q", "")).strip()
                         stem_cand = re.sub(r"(?:\n?\s*[1-4]\)\s*)+$", "", stem_cand).strip()
                         stem_uri = to_uri(gq.get("stem_image"))
-                        if (_has_unbalanced_math(stem_cand) or r"\frac" in stem_cand and "valueoftheintegral" in stem_cand.replace(" ", "")) and stem_uri:
+                        if stem_uri and not q.get("originalStemCrop"):
+                            q["originalStemCrop"] = stem_uri
+                        if (_has_unbalanced_math(stem_cand) or (r"\frac" in stem_cand and "valueoftheintegral" in stem_cand.replace(" ", ""))) and stem_uri:
                             q["visualFallbackStem"] = stem_uri
                             q["image"] = stem_uri
                             q["q"] = ""

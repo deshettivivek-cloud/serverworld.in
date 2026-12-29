@@ -486,6 +486,8 @@ def _geometry_question_to_serverworld(gq: Dict[str, Any], out_dir: Path) -> Dict
     for opt in gq.get("options", []):
         opt_text = opt.get("text", "")
         opt_uri = _read_png_data_uri(out_dir / opt["image"]) if opt.get("image") else ""
+        if opt_uri and re.match(r"^Option\s+[1-4A-D]$", str(opt_text or "").strip(), re.I):
+            opt_text = ""
         opt_math = bool(opt.get("has_math"))
         if opt_math:
             has_any_math = True

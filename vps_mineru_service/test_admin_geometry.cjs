@@ -59,7 +59,7 @@ for (const name of [
   'requestAiStructurePdf', 'mapAiQuestionToServerWorld', 'processPdfWithSelectedEngine',
   'formatAiEngineStatusNote', 'validateKatexString', 'evaluateQuestionUncertainty',
   'evaluateExtractionUncertainty', 'validateExamForPublication', 'generateExtractionDiagnosticReport',
-  'buildStructuredQuestion', 'formatQuestionsAsPipeText', 'renderExtractedImagesPreview',
+  'buildStructuredQuestion', 'formatQuestionsAsPipeText', 'resolveCropMetadata', 'renderExtractedImagesPreview',
   'handleCreateExam', 'renderQmQuestionsList', 'openEditQModal', 'toggleEqTypeFields',
   'updateEqLivePreview', 'handleSaveEditQuestion', 'closeEditQModal'
 ]) load(name);
@@ -100,13 +100,13 @@ async function run() {
   assert.equal(rows[0].uncertaintySignals, 'CRITICAL:unmapped_pua_glyph');
   assert.equal(rows[0].rawStemText, source.rawStemText);
   assert.equal(response.questions[26].q, questions[26].q);
-  assert.ok(response.images.some(x => x.label === 'Q1 stem crop'));
+  assert.ok(response.images.some(x => /^Q1\s+stem crop$/i.test(x.label)));
   assert.ok(!response.images.some(x => x.label.startsWith('Q27 ')));
   env.window.tempCeQuestions = response.questions;
   env.window.lastDiagnosticReport = rows;
   const bar = element('bar');
   env.renderExtractedImagesPreview(response.images.slice(0, 1), bar, response.questions);
-  assert.ok(bar.innerHTML.includes('Q1: PDF stem crop'));
+  assert.ok(bar.innerHTML.includes('Q1.') && bar.innerHTML.includes('View source'));
   assert.ok(!bar.innerHTML.includes('\uf024'));
   element('ceQuestionsText').value = env.formatQuestionsAsPipeText(response.questions);
   const event = {preventDefault: noop};
@@ -170,7 +170,7 @@ async function run() {
   assert.ok(env.window.SWRenderer.renderQuestion(legacy).includes(source.stem_image));
   const mixed = env.mapAiQuestionToServerWorld({...questions[4], opts: ['10', '', '14', ''],
     optionImages: ['', questions[4].optionImages[1], '', questions[4].optionImages[3]]}, 4);
-  assert.deepEqual(Array.from(mixed.opts), ['10', 'Option 2', '14', 'Option 4']);
+  assert.deepEqual(Array.from(mixed.opts), ['10', '', '14', '']);
   assert.equal(mixed.ans, 2);
   for (const i of [1, 3]) assert.ok(env.window.SWRenderer.renderOption(mixed, i).includes(mixed.optionImages[i]));
   const missing = env.mapAiQuestionToServerWorld({num: 1, q: source.rawStemText, opts: source.opts}, 0);

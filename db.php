@@ -463,15 +463,28 @@ class ExamDB {
                     $qNum = $idx + 1;
                     $questions[] = [
                         'id' => $qNum,
-                        'q' => "Question $qNum: Refer to the examination diagram / paper question shown below and select the correct option.",
+                        'num' => $qNum,
+                        'q' => "",
                         'image' => $img,
-                        'opts' => ['Option (1)', 'Option (2)', 'Option (3)', 'Option (4)'],
-                        'ans' => 0,
+                        'sourcePageImage' => $img,
+                        'opts' => ['', '', '', ''],
+                        'ans' => null,
                         'marks' => 4.0,
                         'penalty' => 1.0,
-                        'explanation' => "Question $qNum from uploaded examination document.",
+                        'explanation' => "",
                         'topic' => $defaultTopic ?: 'Assessment Paper',
-                        'type' => 'mcq'
+                        'type' => 'mcq',
+                        'review_status' => 'needs_review',
+                        'extractionMethod' => 'php_scanned_image_fallback',
+                        'uncertainty' => [
+                            'isUncertain' => true,
+                            'level' => 'CRITICAL',
+                            'signals' => [[
+                                'severity' => 'CRITICAL',
+                                'code' => 'SCANNED_IMAGE_NEEDS_REVIEW',
+                                'message' => 'Scanned page image requires OCR/admin transcription and option/answer entry.'
+                            ]]
+                        ]
                     ];
                 }
                 return [
