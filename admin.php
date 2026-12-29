@@ -19,6 +19,7 @@ if(isset($_GET['logout'])){ session_destroy(); header('Location: admin.php'); ex
 $isAuth = !empty($_SESSION['admin']);
 
 require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/mineru_proxy.php';
 $swFormCsrfToken = swEnsureCsrfToken();
 
 function swVerifyAdminHtmlFormCsrf(): bool {
@@ -668,22 +669,7 @@ if(isset($_GET['api']) && $_GET['api'] === '1'){
   }
 
   if($apiAction === 'ai_structure_pdf'){
-    if(!swIsLocalRequest()){
-      http_response_code(403);
-      echo json_encode(['success' => false, 'error' => 'AI structuring is restricted to local server requests.']);
-      exit;
-    }
-    $pdfB64 = $payload['pdf_base64'] ?? '';
-    $modelName = is_string($payload['model'] ?? null) ? trim($payload['model']) : 'gemini-2.5-flash';
-    $parserName = is_string($payload['parser'] ?? null) ? strtolower(trim($payload['parser'])) : 'docling';
-    $pagesRange = is_string($payload['pages'] ?? null) ? trim($payload['pages']) : 'all';
-    $useGemini = array_key_exists('use_gemini', $payload) ? (bool)$payload['use_gemini'] : ($parserName !== 'mineru');
-    $aiRes = swRunLocalAiStructurer($pdfB64, [
-      'model' => $modelName,
-      'parser' => $parserName,
-      'pages' => $pagesRange,
-      'use_gemini' => $useGemini
-    ]);
+    $aiRes = swDispatchAiStructurePdf($payload);
     http_response_code(intval($aiRes['httpStatus'] ?? 500));
     echo json_encode($aiRes['body'], JSON_UNESCAPED_UNICODE);
     exit;
@@ -691,6 +677,61 @@ if(isset($_GET['api']) && $_GET['api'] === '1'){
 
   echo json_encode(['success' => false, 'error' => 'Unknown API action.']);
   exit;
+}
+
+function swDispatchAiStructurePdf(array $payload, array $options = []): array {
+  $pdfB64 = is_string($payload['pdf_base64'] ?? null) ? $payload['pdf_base64'] : '';
+  $modelName = is_string($payload['model'] ?? null) ? trim($payload['model']) : 'gemini-2.5-flash';
+  $parserName = is_string($payload['parser'] ?? null) ? strtolower(trim($payload['parser'])) : 'docling';
+  $pagesRange = is_string($payload['pages'] ?? null) ? trim($payload['pages']) : 'all';
+  $useGemini = array_key_exists('use_gemini', $payload) ? (bool)$payload['use_gemini'] : ($parserName !== 'mineru');
+  $isLocal = array_key_exists('is_local', $options) ? (bool)$options['is_local'] : swIsLocalRequest();
+
+  if ($parserName === 'mineru') {
+    $cfg = swGetMineruConfig($options['env'] ?? null, $options['config_file'] ?? null);
+    if ($cfg['cloud_url'] !== '') {
+      return swProxyMineruPdf($pdfB64, array_merge($options, [
+        'model' => $modelName,
+        'pages' => $pagesRange,
+        'use_gemini' => $useGemini,
+      ]));
+    }
+    $localPy = $options['pythonExe'] ?? 'D:\\ServerWorld_OCR_Lab\\.venv\\Scripts\\python.exe';
+    $localWorker = $options['workerScript'] ?? 'D:\\ServerWorld_OCR_Lab\\ai_structurer_worker.py';
+    if ($isLocal && is_file($localPy) && is_file($localWorker)) {
+      return swRunLocalAiStructurer($pdfB64, [
+        'pythonExe' => $localPy,
+        'workerScript' => $localWorker,
+        'model' => $modelName,
+        'parser' => 'mineru',
+        'pages' => $pagesRange,
+        'use_gemini' => $useGemini
+      ]);
+    }
+    return swProxyMineruPdf($pdfB64, array_merge($options, [
+      'model' => $modelName,
+      'pages' => $pagesRange,
+      'use_gemini' => $useGemini,
+    ]));
+  }
+
+  if (!$isLocal) {
+    return [
+      'httpStatus' => 403,
+      'body' => [
+        'success' => false,
+        'error_code' => 'LOCAL_ONLY',
+        'error' => 'Local Docling AI structuring is restricted to local server requests.'
+      ]
+    ];
+  }
+
+  return swRunLocalAiStructurer($pdfB64, [
+    'model' => $modelName,
+    'parser' => $parserName,
+    'pages' => $pagesRange,
+    'use_gemini' => $useGemini
+  ]);
 }
 
 function swIsLocalRequest(): bool {
@@ -2173,6 +2214,7 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
 </style>
 <link rel="stylesheet" href="assets/katex/katex.min.css">
 <script src="assets/katex/katex.min.js"></script>
+<script src="assets/katex/contrib/mhchem.min.js"></script>
 <script src="assets/katex/contrib/auto-render.min.js"></script>
 <script src="assets/sw_question_renderer.js"></script>
 </head>
@@ -3639,18 +3681,25 @@ function openQuestionManagerModal(examId){
       const isBlank = (q.type === 'blank' || q.topic === 'Fill in the Blanks');
       const hasImg = !!(q.image || q.img || q.image_url);
       const imgPath = hasImg ? (q.image || q.img || q.image_url) : '';
-      const fullImgSrc = (imgPath.startsWith('http') || imgPath.startsWith('uploads/') || imgPath.startsWith('data:')) ? imgPath : ('uploads/' + imgPath);
+      const fullImgSrc = (window.SWRenderer && typeof window.SWRenderer.resolveAssetSrc === 'function')
+        ? window.SWRenderer.resolveAssetSrc(imgPath)
+        : ((imgPath.startsWith('http') || imgPath.startsWith('uploads/') || imgPath.startsWith('data:') || imgPath.startsWith('media.php') || imgPath.startsWith('/')) ? imgPath : ('uploads/' + imgPath));
+      const qRendered = (window.SWRenderer && typeof window.SWRenderer.renderQuestion === 'function')
+        ? window.SWRenderer.renderQuestion(q, { isAdmin: true })
+        : `<div style="font-weight:600;color:#0f172a;white-space:pre-wrap">${escapeHtml(q.q)}</div>`;
 
       html += `
         <div class="q-card-item">
           <div style="display:flex;justify-content:space-between;align-items:flex-start">
             <div style="flex:1;padding-right:12px">
-              <span style="font-weight:800;color:#1565D8">Q${idx + 1}.</span>
-              <span style="font-weight:600;color:#0f172a;margin-left:4px">${escapeHtml(q.q)}</span>
-              ${q.passage ? `<div style="background:#f1f5f9;border-left:3px solid #0284c7;padding:6px 10px;border-radius:4px;margin:6px 0;font-size:12px;color:#334155;white-space:pre-wrap"><b>📖 Reference Passage:</b> ${escapeHtml(q.passage)}</div>` : ''}
+              <div style="margin-bottom:4px">
+                <span style="font-weight:800;color:#1565D8">Q${q.num || (idx + 1)}.</span>
+                ${q.topic ? `<span style="background:#f1f5f9;color:#475569;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:700;margin-left:4px">${escapeHtml(q.topic)}</span>` : ''}
+              </div>
+              <div style="color:#0f172a;font-weight:600">${qRendered}</div>
               <div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap">
                 ${isBlank ? `<span style="background:#e0e7ff;color:#4338ca;padding:2px 8px;border-radius:4px;font-size:12px;font-weight:700">⌨️ Fill in Blank</span>` : `<span style="background:#f1f5f9;color:#475569;padding:2px 8px;border-radius:4px;font-size:12px;font-weight:600">Multiple Choice</span>`}
-                ${hasImg ? `<a href="${escapeHtml(fullImgSrc)}" target="_blank" style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:4px;font-size:12px;font-weight:700;text-decoration:none;display:inline-flex;align-items:center;gap:4px">🖼️ Image Attached ↗</a>` : ''}
+                ${hasImg && fullImgSrc ? `<a href="${escapeHtml(fullImgSrc)}" target="_blank" style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:4px;font-size:12px;font-weight:700;text-decoration:none;display:inline-flex;align-items:center;gap:4px">🖼️ Image Attached ↗</a>` : ''}
               </div>
             </div>
             <div style="display:flex;gap:6px;flex-shrink:0">
@@ -3664,11 +3713,6 @@ function openQuestionManagerModal(examId){
               </form>
             </div>
           </div>
-          ${hasImg ? `
-            <div style="margin:8px 0;background:#f8fafc;padding:6px;border-radius:6px;display:inline-block;border:1px solid #e2e8f0">
-              <img src="${escapeHtml(fullImgSrc)}" alt="Diagram" style="max-height:80px;border-radius:4px;display:block">
-            </div>
-          ` : ''}
           ${isBlank ? `
             <div style="background:#f1f5f9;border-left:3px solid #4338ca;padding:10px 14px;border-radius:6px;margin:8px 0;font-size:12px">
               <div><b>⌨️ Accepted Typed Answer:</b> <span style="color:#16a34a;font-weight:700;font-size:13px">${escapeHtml((opts && opts[correctIdx]) ? opts[correctIdx] : (opts && opts[0] ? opts[0] : (q.correct_text || q.ans || '')))}</span></div>
@@ -3676,11 +3720,16 @@ function openQuestionManagerModal(examId){
             </div>
           ` : `
             <div class="q-opt-grid">
-              ${opts.map((opt, oIdx) => `
-                <div class="q-opt ${oIdx === correctIdx ? 'correct' : ''}">
-                  <b>${letters[oIdx]}.</b> ${escapeHtml(opt)} ${oIdx === correctIdx ? '✓ (Correct)' : ''}
-                </div>
-              `).join('')}
+              ${opts.map((opt, oIdx) => {
+                const optHtml = (window.SWRenderer && typeof window.SWRenderer.renderOption === 'function')
+                  ? window.SWRenderer.renderOption(q, oIdx, opt, { isAdmin: true })
+                  : escapeHtml(opt);
+                return `
+                  <div class="q-opt ${oIdx === correctIdx ? 'correct' : ''}" style="display:flex;align-items:flex-start;gap:6px">
+                    <b>${letters[oIdx]}.</b> <span style="flex:1">${optHtml}</span> ${oIdx === correctIdx ? '<span style="color:#15803d;font-weight:800">✓ (Correct)</span>' : ''}
+                  </div>
+                `;
+              }).join('')}
             </div>
           `}
           ${q.explanation ? `<div style="font-size:12px;color:#64748b;margin-top:4px">💡 <b>Explanation:</b> ${escapeHtml(q.explanation)}</div>` : ''}
@@ -3688,6 +3737,9 @@ function openQuestionManagerModal(examId){
       `;
     });
     list.innerHTML = html;
+    if(window.SWRenderer && typeof window.SWRenderer.renderMath === 'function'){
+      window.SWRenderer.renderMath(list);
+    }
   }
 
   document.getElementById('qManagerModal').style.display = 'flex';
@@ -4036,8 +4088,7 @@ function renderCandidateReviewQuestions(){
           <div style="font-size:12px;font-weight:800;color:#1e3a8a">Question ${s.num} <span style="font-weight:600;color:#64748b">(${escapeHtml(s.topic || 'General')})</span></div>
           ${statusBadge}
         </div>
-        <div style="font-size:14px;font-weight:600;color:#0f172a;margin-bottom:12px;line-height:1.5">${escapeHtml(s.q)}</div>
-        ${s.image ? `<div style="margin:6px 0 12px;text-align:center;background:#f8fafc;padding:10px;border-radius:6px;border:1px solid #e2e8f0"><img src="${escapeHtml((s.image.startsWith('http') || s.image.startsWith('/') || s.image.startsWith('data:')) ? s.image : (s.image.startsWith('uploads/') ? '' : 'uploads/') + s.image)}" alt="Question Diagram" style="max-height:240px;max-width:100%;border-radius:4px"></div>` : ''}
+        <div style="font-size:14px;font-weight:600;color:#0f172a;margin-bottom:12px;line-height:1.5">${(window.SWRenderer && typeof window.SWRenderer.renderQuestion === 'function') ? window.SWRenderer.renderQuestion(s, { isAdmin: true }) : escapeHtml(s.q)}</div>
         
         <div style="display:flex;flex-direction:column;gap:6px">
     `;
@@ -4084,11 +4135,13 @@ function renderCandidateReviewQuestions(){
           tag = '<span style="color:#059669;font-weight:800;margin-left:auto;font-size:12px">✓ Correct Answer Key</span>';
         }
 
-        const optImgSrc = (Array.isArray(s.optionImages) && s.optionImages[oIdx]) ? s.optionImages[oIdx] : '';
+        const optHtml = (window.SWRenderer && typeof window.SWRenderer.renderOption === 'function')
+          ? window.SWRenderer.renderOption(s, oIdx, opt, { isAdmin: true })
+          : escapeHtml(opt);
         html += `
-          <div style="display:flex;align-items:center;gap:10px;padding:8px 12px;background:${optBg};border:1px solid ${optBorder};border-radius:6px;font-size:13px;color:${optColor}">
+          <div style="display:flex;align-items:flex-start;gap:10px;padding:8px 12px;background:${optBg};border:1px solid ${optBorder};border-radius:6px;font-size:13px;color:${optColor}">
             <b style="min-width:20px">${optLetters[oIdx]}.</b>
-            <span style="flex:1">${optImgSrc ? `<img src="${escapeHtml(optImgSrc)}" alt="Option ${optLetters[oIdx]}" style="max-height:76px;border-radius:4px;display:block;margin:2px 0">` : escapeHtml(opt)}</span>
+            <span style="flex:1">${optHtml}</span>
             ${tag}
           </div>
         `;

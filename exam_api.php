@@ -466,6 +466,7 @@ if ($action === 'start_attempt') {
                         'passage' => $q['passage'] ?? null,
                         'image' => $q['image'] ?? null,
                         'optionImages' => $q['optionImages'] ?? null,
+                        'table' => $q['table'] ?? null,
                         'content_blocks' => $q['content_blocks'] ?? null,
                         'options_structured' => $q['options_structured'] ?? null,
                         'type' => $isBlank ? 'blank' : 'mcq'

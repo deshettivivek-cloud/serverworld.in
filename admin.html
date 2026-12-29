@@ -6054,7 +6054,10 @@ async function requestAiStructurePdf(arrayBuffer, options = {}) {
           return {
             ok: false,
             unavailable: true,
-            error: 'Local AI backend is unavailable on this host (Vercel/static hosting does not run local Python/Docling). Log in with Supabase Admin or switch Extraction Engine back to Standard (PDF.js + PaddleOCR).'
+            errorCode: payload.parser === 'mineru' ? 'MINERU_PROXY_UNAVAILABLE' : 'LOCAL_AI_UNAVAILABLE',
+            error: payload.parser === 'mineru'
+              ? 'MinerU proxy endpoint (admin.php?api=1) is unavailable on this static host. Host on PHP with MINERU_CLOUD_URL configured, log in with Supabase Admin, or switch Extraction Engine back to Standard (PDF.js + PaddleOCR).'
+              : 'Local AI backend is unavailable on this host (Vercel/static hosting does not run local Python/Docling). Log in with Supabase Admin or switch Extraction Engine back to Standard (PDF.js + PaddleOCR).'
           };
         }
       } else {
@@ -7039,7 +7042,7 @@ function renderQmQuestionsList(ex){
     const correctIdx = parseInt(q.ans || 0);
     const isFlagged = (q.review_status === 'needs_review');
     const qRendered = (window.SWRenderer && typeof window.SWRenderer.renderQuestion === 'function')
-      ? window.SWRenderer.renderQuestion(q)
+      ? window.SWRenderer.renderQuestion(q, { isAdmin: true })
       : escapeHtml(q.q);
     html += `
       <div class="q-card-item" style="${isFlagged ? 'border-left:4px solid #f59e0b;background:#fffbeb' : ''}">
@@ -7075,7 +7078,7 @@ function renderQmQuestionsList(ex){
         <div class="q-opt-grid">
           ${opts.map((opt, oIdx) => {
             const optHtml = (window.SWRenderer && typeof window.SWRenderer.renderOption === 'function')
-              ? window.SWRenderer.renderOption(q, oIdx, opt)
+              ? window.SWRenderer.renderOption(q, oIdx, opt, { isAdmin: true })
               : escapeHtml(opt);
             return `
               <div class="q-opt ${oIdx === correctIdx ? 'correct' : ''}" style="display:flex;align-items:flex-start;gap:6px">

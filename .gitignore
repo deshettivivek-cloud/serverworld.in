@@ -7,3 +7,7 @@ desktop.ini
 *.log
 error_log
 
+# Local untracked server secrets/config
+mineru_config.php
+storage_config.php
+

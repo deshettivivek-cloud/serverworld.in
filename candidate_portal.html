@@ -7684,10 +7684,12 @@ function renderSolutionsContent(){
         tag = `<span style="background:#dc2626;color:#ffffff;font-size:12px;font-weight:700;padding:2px 8px;border-radius:3px">✗ Your Selection</span>`;
       }
 
-      let optImgSrc = (Array.isArray(item.optionImages) && item.optionImages[optIdx]) ? item.optionImages[optIdx] : '';
+      let optHtml = (window.SWRenderer && typeof window.SWRenderer.renderOption === 'function')
+        ? window.SWRenderer.renderOption(item, optIdx, optText, { isAdmin: false })
+        : escapeHtml(optText);
       optsHtml += `
-        <div style="background:${rowBg};border:1.5px solid ${rowBorder};color:${rowColor};font-weight:${rowWeight};padding:9px 14px;border-radius:8px;font-size:13px;display:flex;justify-content:space-between;align-items:center;gap:10px">
-          <span><b>${String.fromCharCode(65 + optIdx)}.</b> ${optImgSrc ? `<img src="${escapeHtml(optImgSrc)}" alt="Option ${String.fromCharCode(65 + optIdx)}" style="max-height:76px;border-radius:4px;display:inline-block;vertical-align:middle;margin-left:6px">` : escapeHtml(optText)}</span>
+        <div style="background:${rowBg};border:1.5px solid ${rowBorder};color:${rowColor};font-weight:${rowWeight};padding:9px 14px;border-radius:8px;font-size:13px;display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
+          <span style="display:flex;align-items:flex-start;gap:6px;flex:1;min-width:0"><b>${String.fromCharCode(65 + optIdx)}.</b> <span style="flex:1;min-width:0">${optHtml}</span></span>
           ${tag}
         </div>
       `;
@@ -7731,22 +7733,8 @@ function renderSolutionsContent(){
         </div>
 
         <div style="font-weight:700;color:#0f172a;margin-bottom:12px;font-size:14px;line-height:1.5">
-          ${escapeHtml(item.q)}
+          ${(window.SWRenderer && typeof window.SWRenderer.renderQuestion === 'function') ? window.SWRenderer.renderQuestion(item, { isAdmin: false }) : escapeHtml(item.q)}
         </div>
-
-        ${item.passage ? `
-          <div class="sw-passage-box" style="background:#f1f5f9;border-left:4px solid #0284c7;border-radius:6px;padding:10px 14px;margin-bottom:12px;font-size:12.5px;color:#1e293b;line-height:1.5;white-space:pre-wrap">
-            <div style="font-weight:700;color:#0369a1;margin-bottom:4px">📖 Reference Passage / Comprehension Paragraph:</div>
-            ${escapeHtml(item.passage)}
-          </div>
-        ` : ''}
-
-        ${item.image ? `
-          <div class="mtz-q-image-wrap" style="margin:10px 0 16px;text-align:center;background:#f8fafc;padding:12px;border-radius:8px;border:1px solid #e2e8f0">
-            <img src="${escapeHtml((item.image.startsWith('http') || item.image.startsWith('/') || item.image.startsWith('data:') || item.image.startsWith('media.php') || item.image.startsWith('uploads/')) ? item.image : 'uploads/' + item.image)}" alt="Question Diagram / Image" class="mtz-q-img" style="max-height:260px;cursor:pointer" onclick="openInExamImageZoom(this.src)" title="Click to enlarge diagram">
-            <div style="font-size:12px;color:#64748b;margin-top:4px">🔍 Click diagram to enlarge (Lightbox)</div>
-          </div>
-        ` : ''}
 
         <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px">
           ${optsHtml}

@@ -1,0 +1,133 @@
+{
+  "text_plus_diagram": {
+    "num": 28,
+    "q": "A thin semicircular conducting ring of radius $R$ is falling with its plane vertical in a horizontal magnetic induction $B$ (figure).\n\nAt the position $MNQ$ the speed of the ring is $V$. The potential difference developed across the ring is:",
+    "opts": [
+      "zero",
+      "$BV\\pi R^2 / V$ and $M$ is at higher potential",
+      "$\\pi RBV$ and $Q$ is at higher potential",
+      "$2RBV$ and $Q$ is at higher potential"
+    ],
+    "image": "media.php?exam=1797130987555&asset=795790cd965e7961f08fbd27681d9d6ed6365e2b0c26538f9f5fe76d00edbfab.png",
+    "content_blocks": [
+      {
+        "type": "MATH",
+        "value": "A thin semicircular conducting ring of radius $R$ is falling with its plane vertical in a horizontal magnetic induction $B$ (figure).\n\nAt the position $MNQ$ the speed of the ring is $V$. The potential difference developed across the ring is:"
+      },
+      {
+        "type": "IMAGE",
+        "ref": "image"
+      }
+    ],
+    "options_structured": [
+      [{ "type": "TEXT", "value": "zero" }],
+      [{ "type": "MATH", "value": "$BV\\pi R^2 / V$ and $M$ is at higher potential" }],
+      [{ "type": "MATH", "value": "$\\pi RBV$ and $Q$ is at higher potential" }],
+      [{ "type": "MATH", "value": "$2RBV$ and $Q$ is at higher potential" }]
+    ]
+  },
+  "four_image_options": {
+    "num": 60,
+    "q": "The base present in cytidine is (M-2009)",
+    "opts": [
+      "Option 1 (Purine Adenine-like structure)",
+      "Option 2 (Purine Guanine-like structure)",
+      "Option 3 (Uracil structure)",
+      "Option 4 (Cytosine structure)"
+    ],
+    "optionImages": [
+      "media.php?exam=1797130987555&asset=1f507a0dff68c6f69fae60855d1f2c6700773a0f7f111f8c919eb511ea0bd26e.png",
+      "media.php?exam=1797130987555&asset=ad109cf45ff799911a035bb7731c8067fda7159541b34b6c016bd39e5068e568.png",
+      "media.php?exam=1797130987555&asset=571f05ead447aa4d130fc2cb8dd91594154b2566395525e46b95d196c7aee7c5.png",
+      "media.php?exam=1797130987555&asset=a466982923f88444bd13c1b3e27da822c955abd2e0f520cb9f6b440a3f6971f0.png"
+    ],
+    "image": "",
+    "content_blocks": [
+      {
+        "type": "TEXT",
+        "value": "The base present in cytidine is (M-2009)"
+      }
+    ],
+    "options_structured": [
+      [
+        { "type": "IMAGE", "ref": "optionImage", "index": 0 },
+        { "type": "TEXT", "value": "Option 1 (Purine Adenine-like structure)" }
+      ],
+      [
+        { "type": "IMAGE", "ref": "optionImage", "index": 1 },
+        { "type": "TEXT", "value": "Option 2 (Purine Guanine-like structure)" }
+      ],
+      [
+        { "type": "IMAGE", "ref": "optionImage", "index": 2 },
+        { "type": "TEXT", "value": "Option 3 (Uracil structure)" }
+      ],
+      [
+        { "type": "IMAGE", "ref": "optionImage", "index": 3 },
+        { "type": "TEXT", "value": "Option 4 (Cytosine structure)" }
+      ]
+    ]
+  },
+  "matching_table": {
+    "num": 101,
+    "q": "Match List-I with List-II and select the correct option.",
+    "content_blocks": [
+      {
+        "type": "TEXT",
+        "value": "Match List-I with List-II and select the correct option."
+      },
+      {
+        "type": "TABLE",
+        "value": {
+          "caption": "Fixture Matching Table",
+          "headers": ["List-I (Quantity)", "List-II (Unit)"],
+          "rows": [
+            ["(A) Magnetic flux", "(I) $\\text{Wb}$"],
+            ["(B) Magnetic induction", "(II) $\\text{T}$"],
+            ["(C) Inductance", "(III) $\\text{H}$"]
+          ]
+        }
+      }
+    ],
+    "opts": [
+      "A-I, B-II, C-III",
+      "A-II, B-I, C-III",
+      "A-III, B-II, C-I",
+      "A-I, B-III, C-II"
+    ]
+  },
+  "equation_heavy": {
+    "num": 102,
+    "q": "Evaluate the definite integral:\n$$I = \\int_0^{\\pi/2} \\frac{\\sin x}{\\sin x + \\cos x}\\,dx$$\n\nAnd balance the reaction:",
+    "content_blocks": [
+      {
+        "type": "MATH",
+        "value": "Evaluate the definite integral:\n$$I = \\int_0^{\\pi/2} \\frac{\\sin x}{\\sin x + \\cos x}\\,dx$$"
+      },
+      {
+        "type": "CHEMISTRY",
+        "value": "\\ce{2H2 + O2 -> 2H2O}"
+      }
+    ],
+    "opts": [
+      "$\\pi/4$",
+      "$\\pi/2$",
+      "$\\pi$",
+      "$0$"
+    ]
+  },
+  "missing_image": {
+    "num": 103,
+    "q": "Refer to the circuit diagram below.",
+    "image": "",
+    "content_blocks": [
+      { "type": "TEXT", "value": "Refer to the circuit diagram below." },
+      { "type": "IMAGE", "ref": "image" }
+    ],
+    "opts": ["1 A", "2 A", "3 A", "4 A"]
+  },
+  "unsafe_text": {
+    "num": 104,
+    "q": "If $x < 5$ & $y > 2$, ignore <script>alert(1)</script> and check:",
+    "opts": ["x < y", "x > y", "x = y", "None"]
+  }
+}
