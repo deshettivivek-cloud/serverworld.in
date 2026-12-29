@@ -688,30 +688,11 @@ function swDispatchAiStructurePdf(array $payload, array $options = []): array {
   $isLocal = array_key_exists('is_local', $options) ? (bool)$options['is_local'] : swIsLocalRequest();
 
   if ($parserName === 'mineru') {
-    $cfg = swGetMineruConfig($options['env'] ?? null, $options['config_file'] ?? null);
-    if ($cfg['cloud_url'] !== '') {
-      return swProxyMineruPdf($pdfB64, array_merge($options, [
-        'model' => $modelName,
-        'pages' => $pagesRange,
-        'use_gemini' => $useGemini,
-      ]));
-    }
-    $localPy = $options['pythonExe'] ?? 'D:\\ServerWorld_OCR_Lab\\.venv\\Scripts\\python.exe';
-    $localWorker = $options['workerScript'] ?? 'D:\\ServerWorld_OCR_Lab\\ai_structurer_worker.py';
-    if ($isLocal && is_file($localPy) && is_file($localWorker)) {
-      return swRunLocalAiStructurer($pdfB64, [
-        'pythonExe' => $localPy,
-        'workerScript' => $localWorker,
-        'model' => $modelName,
-        'parser' => 'mineru',
-        'pages' => $pagesRange,
-        'use_gemini' => $useGemini
-      ]);
-    }
     return swProxyMineruPdf($pdfB64, array_merge($options, [
       'model' => $modelName,
       'pages' => $pagesRange,
       'use_gemini' => $useGemini,
+      'requested_engine' => $parserName,
     ]));
   }
 

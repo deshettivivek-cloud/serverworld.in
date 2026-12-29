@@ -223,13 +223,18 @@ function swProxyMineruPdf(string $pdfBase64, array $options = []): array {
   $cloudSecret = $cfg['cloud_secret'];
 
   if ($cloudUrl === '' || !swIsValidMineruUrl($cloudUrl)) {
+    $errMsg = 'Cloud MinerU VPS endpoint (MINERU_CLOUD_URL) is not configured on this PHP server. Configure MINERU_CLOUD_URL and MINERU_CLOUD_SECRET (via environment variables or mineru_config.php), or switch Extraction Engine to Standard (PDF.js + PaddleOCR).';
     return [
       'httpStatus' => 503,
       'body' => [
         'success' => false,
         'worker_available' => false,
+        'requestedEngine' => (string)($options['requested_engine'] ?? 'mineru'),
+        'actualEngine' => 'none',
+        'fallbackReason' => 'mineru_not_configured',
+        'proxyError' => $errMsg,
         'error_code' => 'MINERU_NOT_CONFIGURED',
-        'error' => 'Cloud MinerU VPS endpoint (MINERU_CLOUD_URL) is not configured on this PHP server. Configure MINERU_CLOUD_URL and MINERU_CLOUD_SECRET (via environment variables or mineru_config.php), or switch Extraction Engine to Standard (PDF.js + PaddleOCR).'
+        'error' => $errMsg
       ]
     ];
   }
@@ -343,6 +348,7 @@ function swProxyMineruPdf(string $pdfBase64, array $options = []): array {
             $geomParsed['requestedEngine'] = (string)($options['requested_engine'] ?? 'mineru');
             $geomParsed['actualEngine'] = 'geometry';
             $geomParsed['fallbackReason'] = 'none';
+            $geomParsed['proxyError'] = 'none';
             $geomParsed['extractionVersion'] = (string)($geomParsed['extractionVersion'] ?? '2.1.0-hybrid-page-aware');
             $geomParsed['questions'] = $normalized;
             return [
@@ -382,23 +388,33 @@ function swProxyMineruPdf(string $pdfBase64, array $options = []): array {
     $errno = intval($upstream['errno'] ?? 0);
     $isTimeout = ($errno === 28);
     if ($isTimeout) {
+      $errMsg = 'Cloud MinerU VPS request timed out. Try a smaller page range (e.g. 1-5) or switch Extraction Engine to Standard (PDF.js + PaddleOCR).';
       return [
         'httpStatus' => 504,
         'body' => [
           'success' => false,
           'timed_out' => true,
+          'requestedEngine' => (string)($options['requested_engine'] ?? 'mineru'),
+          'actualEngine' => 'none',
+          'fallbackReason' => (string)($geometryRejectedReason ?? 'geometry_skipped'),
+          'proxyError' => $errMsg,
           'error_code' => 'MINERU_TIMEOUT',
-          'error' => 'Cloud MinerU VPS request timed out. Try a smaller page range (e.g. 1-5) or switch Extraction Engine to Standard (PDF.js + PaddleOCR).'
+          'error' => $errMsg
         ]
       ];
     }
+    $errMsg = 'Cloud MinerU VPS is unreachable (' . ($upstream['error'] ?: 'connection failed') . '). Verify the VPS service is running or switch Extraction Engine to Standard (PDF.js + PaddleOCR).';
     return [
       'httpStatus' => 503,
       'body' => [
         'success' => false,
         'worker_available' => false,
+        'requestedEngine' => (string)($options['requested_engine'] ?? 'mineru'),
+        'actualEngine' => 'none',
+        'fallbackReason' => (string)($geometryRejectedReason ?? 'geometry_skipped'),
+        'proxyError' => $errMsg,
         'error_code' => 'MINERU_VPS_UNREACHABLE',
-        'error' => 'Cloud MinerU VPS is unreachable (' . ($upstream['error'] ?: 'connection failed') . '). Verify the VPS service is running or switch Extraction Engine to Standard (PDF.js + PaddleOCR).'
+        'error' => $errMsg
       ]
     ];
   }
@@ -442,8 +458,9 @@ function swProxyMineruPdf(string $pdfBase64, array $options = []): array {
     $parsed['geometry_rejected_reason'] = $geometryRejectedReason;
   }
   $parsed['requestedEngine'] = (string)($options['requested_engine'] ?? 'mineru');
-  $parsed['actualEngine'] = (string)($parsed['actualEngine'] ?? ($parsed['parser'] ?? 'mineru'));
+  $parsed['actualEngine'] = (string)($parsed['actualEngine'] ?? ($parsed['parser'] ?? ($uStatus >= 400 ? 'none' : 'mineru')));
   $parsed['fallbackReason'] = (string)($geometryRejectedReason ?? 'geometry_skipped');
+  $parsed['proxyError'] = ($uStatus >= 400 || empty($parsed['success'])) ? (string)($parsed['error'] ?? "HTTP {$uStatus}") : 'none';
   $parsed['extractionVersion'] = (string)($parsed['extractionVersion'] ?? '2.1.0-hybrid-page-aware');
 
   return [

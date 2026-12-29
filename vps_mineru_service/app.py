@@ -100,6 +100,13 @@ def _verify_auth(authorization: Optional[str]) -> None:
 
 
 def _run_mineru(args: List[str], timeout: int = 60) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    default_home = Path("/opt/serverworld-mineru/mineru_home")
+    if (not env.get("HOME") or env.get("HOME") == "/var/www") and default_home.parent.is_dir():
+        default_home.mkdir(parents=True, exist_ok=True)
+        env["HOME"] = str(default_home)
+        env.setdefault("XDG_CACHE_HOME", str(default_home / ".cache"))
+        env.setdefault("MINERU_HOME", str(default_home / ".mineru"))
     return subprocess.run(
         args,
         capture_output=True,
@@ -107,6 +114,7 @@ def _run_mineru(args: List[str], timeout: int = 60) -> subprocess.CompletedProce
         encoding="utf-8",
         errors="replace",
         timeout=timeout,
+        env=env,
     )
 
 

@@ -5514,6 +5514,7 @@ function generateExtractionDiagnosticReport(questions, pageTelemetry = [], meta 
   const reqEng = jobMeta.requestedEngine || jobMeta.parser || 'unknown';
   const actEng = jobMeta.actualEngine || jobMeta.parser || 'unknown';
   const fbReason = jobMeta.fallbackReason || 'none';
+  const proxyErr = jobMeta.proxyError || 'none';
   const extVer = jobMeta.extractionVersion || '2.1.0-hybrid-page-aware';
   const optLetters = ['A', 'B', 'C', 'D'];
   return (questions || []).map((q, idx) => {
@@ -5540,6 +5541,7 @@ function generateExtractionDiagnosticReport(questions, pageTelemetry = [], meta 
       requestedEngine: reqEng,
       actualEngine: q.extractionMethod || actEng,
       fallbackReason: fbReason,
+      proxyError: proxyErr,
       extractionVersion: extVer,
       questionNumber: q.num,
       subject: q.topic || 'General',
@@ -6296,6 +6298,7 @@ async function requestAiStructurePdf(arrayBuffer, options = {}) {
       requestedEngine: data.requestedEngine || payload.parser,
       actualEngine: data.actualEngine || data.parser || payload.parser,
       fallbackReason: data.fallbackReason || data.geometry_rejected_reason || 'none',
+      proxyError: data.proxyError || 'none',
       extractionVersion: data.extractionVersion || '2.1.0-hybrid-page-aware',
       job_id: data.job_id || null,
       pdf_sha256: data.pdf_sha256 || null,
@@ -6338,6 +6341,7 @@ async function processPdfWithSelectedEngine(buffer, fileName, options = {}) {
       requestedEngine: aiRes.requestedEngine || engine,
       actualEngine: aiRes.actualEngine || aiRes.parser || parser,
       fallbackReason: aiRes.fallbackReason || 'none',
+      proxyError: aiRes.proxyError || 'none',
       extractionVersion: aiRes.extractionVersion || '2.1.0-hybrid-page-aware',
       intake: aiRes.intake || null,
       page_telemetry: window.lastPageTelemetry
