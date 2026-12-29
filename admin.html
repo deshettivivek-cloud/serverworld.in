@@ -5723,25 +5723,82 @@ function formatQuestionsAsPipeText(qs) {
   }).join('\n');
 }
 
+function resolveCropMetadata(img, questions) {
+  const isObj = !!(img && typeof img === 'object');
+  const imgUrl = isObj ? (img.dataUrl || img.url || '') : (img || '');
+  const list = Array.isArray(questions) ? questions : [];
+
+  let matchedQIdx = -1;
+  if (isObj && Number.isInteger(img.questionIndex) && img.questionIndex >= 0 && img.questionIndex < list.length) {
+    matchedQIdx = img.questionIndex;
+  } else if (isObj && img.questionNum !== undefined && img.questionNum !== null) {
+    matchedQIdx = list.findIndex(q => String(q.num) === String(img.questionNum));
+  }
+
+  let role = isObj && img.role ? String(img.role) : '';
+  let optionIndex = (isObj && Number.isInteger(img.optionIndex)) ? img.optionIndex : null;
+
+  if (matchedQIdx === -1 && imgUrl) {
+    for (let qi = 0; qi < list.length; qi++) {
+      const q = list[qi];
+      if (!q) continue;
+      if (q.image === imgUrl || q.stem_image === imgUrl) {
+        matchedQIdx = qi;
+        if (!role) role = q.visualFallbackStem ? 'stem_crop' : 'diagram';
+        break;
+      }
+      if (Array.isArray(q.optionImages)) {
+        const oi = q.optionImages.indexOf(imgUrl);
+        if (oi !== -1) {
+          matchedQIdx = qi;
+          if (!role) role = 'option';
+          if (optionIndex === null) optionIndex = oi;
+          break;
+        }
+      }
+    }
+  }
+
+  let roleLabel = '';
+  if (role === 'option' && optionIndex !== null && optionIndex >= 0) {
+    roleLabel = `Option ${String.fromCharCode(65 + optionIndex)}`;
+  } else if (role === 'stem_crop') {
+    roleLabel = 'Stem crop';
+  } else if (role === 'diagram') {
+    roleLabel = 'Diagram';
+  } else if (isObj && img.label) {
+    roleLabel = String(img.label);
+  } else {
+    roleLabel = 'Source crop';
+  }
+
+  const label = (isObj && img.label) ? String(img.label) : roleLabel;
+  const page = (isObj && img.page) ? `p.${img.page}` : '';
+  return { imgUrl, role, roleLabel, optionIndex, matchedQIdx, label, page };
+}
+
 function renderExtractedImagesPreview(images, barEl, questions, context = 'ce') {
   if (!barEl) return;
+  const qs = Array.isArray(questions) ? questions : [];
+  const imgs = Array.isArray(images) ? images : [];
   const hasDiag = window.lastDiagnosticReport && window.lastDiagnosticReport.length > 0;
-  if ((!images || images.length === 0) && !hasDiag) {
+  if (qs.length === 0 && imgs.length === 0 && !hasDiag) {
     barEl.style.display = 'none';
     barEl.innerHTML = '';
     return;
   }
-  barEl.style.display = 'flex';
-  barEl.style.flexWrap = 'wrap';
-  barEl.style.gap = '8px';
-  barEl.style.padding = '10px';
-  barEl.style.background = '#f0f9ff';
-  barEl.style.border = '1.5px solid #bae6fd';
+  barEl.style.display = 'block';
+  barEl.style.padding = '12px';
+  barEl.style.background = '#f8fafc';
+  barEl.style.border = '1.5px solid #cbd5e1';
   barEl.style.borderRadius = '8px';
 
+  const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+  const reviewCount = qs.filter(q => q && q.review_status === 'needs_review').length;
+
   let html = `
-    <div style="width:100%;font-size:12px;font-weight:800;color:#0369a1;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px">
-      <span>📷 PDF images (${(images || []).length} stem, option and diagram crops)</span>
+    <div style="width:100%;font-size:12.5px;font-weight:800;color:#0f172a;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+      <span>📋 Extracted Paper Review (${qs.length} question${qs.length === 1 ? '' : 's'}${reviewCount > 0 ? ` • <span style="color:#b45309">${reviewCount} needs review</span>` : ''})</span>
       <span style="display:flex;gap:6px;align-items:center">
         ${hasDiag ? `<button type="button" class="btn" style="padding:3px 8px;font-size:11px;background:#fff;border:1px solid #93c5fd;color:#1d4ed8" onclick="downloadDiagnosticReport('json')">📊 Diagnostic JSON</button>
         <button type="button" class="btn" style="padding:3px 8px;font-size:11px;background:#fff;border:1px solid #93c5fd;color:#1d4ed8" onclick="downloadDiagnosticReport('csv')">📊 Diagnostic CSV</button>` : ''}
@@ -5749,30 +5806,93 @@ function renderExtractedImagesPreview(images, barEl, questions, context = 'ce') 
     </div>
   `;
 
-  images.forEach((img, i) => {
-    const imgUrl = (img && typeof img === 'object') ? (img.dataUrl || img.url || '') : (img || '');
-    const imgLabel = (img && typeof img === 'object' && img.label) ? String(img.label) : '';
-    const imgPage = (img && typeof img === 'object' && img.page) ? `p.${img.page}` : '';
-    const linkedQ = questions && questions.find(q => q.image === imgUrl || (Array.isArray(q.optionImages) && q.optionImages.includes(imgUrl)));
-    html += `
-      <div style="background:#ffffff;border:1px solid #cbd5e1;border-radius:6px;padding:6px;text-align:center;min-width:140px;box-shadow:0 1px 3px rgba(0,0,0,0.06)">
-        <img src="${imgUrl}" style="max-height:75px;max-width:100%;border-radius:4px;cursor:pointer;object-fit:contain" onclick="window.open(this.src, '_blank')" title="${escapeHtml(imgLabel || 'Click to view full image in a new tab')}">
-        ${(imgLabel || imgPage) ? `<div style="font-size:10px;color:#475569;margin-top:3px;font-weight:700">${escapeHtml([imgLabel, imgPage].filter(Boolean).join(' • '))}</div>` : ''}
-        <div style="margin-top:6px">
-          <select onchange="reassignExtractedImage('${context}', ${i}, this.value)" style="font-size:11px;padding:3px 5px;border-radius:4px;border:1px solid #94a3b8;background:#f8fafc;width:100%;font-weight:700;color:#0f172a">
-            <option value="-1" ${!linkedQ ? 'selected' : ''}>— Unassigned —</option>
-            ${(questions || []).map((q, qIdx) => `
-              <option value="${qIdx}" ${(q.image === imgUrl || (Array.isArray(q.optionImages) && q.optionImages.includes(imgUrl))) ? 'selected' : ''}>
-                Q${q.num || (qIdx + 1)}: ${q.visualFallbackStem ? 'PDF stem crop' : escapeHtml((q.q || '').slice(0, 22))}
-              </option>
-            `).join('')}
-          </select>
+  if (qs.length > 0) {
+    html += `<div class="sw-import-q-review-list" style="display:flex;flex-direction:column;gap:10px;max-height:520px;overflow-y:auto;padding-right:4px">`;
+    qs.forEach((q, qIdx) => {
+      if (!q) return;
+      const qNum = q.num || (qIdx + 1);
+      const isFlagged = q.review_status === 'needs_review';
+      const signals = (q.uncertainty && Array.isArray(q.uncertainty.signals)) ? q.uncertainty.signals : [];
+      const qStemHtml = (window.SWRenderer && typeof window.SWRenderer.renderQuestion === 'function')
+        ? window.SWRenderer.renderQuestion(q, { isAdmin: true })
+        : escapeHtml(q.q || '');
+      const opts = Array.isArray(q.opts) ? q.opts : [];
+      const optImgs = Array.isArray(q.optionImages) ? q.optionImages : [];
+      const optCount = Math.max(opts.length, optImgs.length);
+
+      html += `
+        <div class="sw-import-q-card" style="background:#ffffff;border:1px solid ${isFlagged ? '#fcd34d' : '#e2e8f0'};border-left:4px solid ${isFlagged ? '#f59e0b' : '#2563eb'};border-radius:8px;padding:10px 12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span style="font-weight:800;color:#1565D8;font-size:13px">Q${escapeHtml(String(qNum))}.</span>
+              ${q.topic ? `<span style="background:#f1f5f9;color:#475569;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:700">${escapeHtml(q.topic)}</span>` : ''}
+              ${isFlagged ? '<span style="background:#fef3c7;color:#b45309;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:700">⚠️ Needs Review</span>' : ''}
+              ${signals.slice(0, 2).map(s => `<span style="background:${s.severity === 'CRITICAL' ? '#fee2e2' : '#fef3c7'};color:${s.severity === 'CRITICAL' ? '#b91c1c' : '#92400e'};padding:1px 6px;border-radius:4px;font-size:10.5px;font-weight:600">${escapeHtml(s.message || s.code || '')}</span>`).join('')}
+            </div>
+            <span style="font-size:11px;color:#64748b;font-weight:600">+${Number(q.marks || 1)} M</span>
+          </div>
+          <div class="sw-import-q-stem" style="color:#0f172a;font-size:13px;margin-bottom:8px">${qStemHtml}</div>
+          ${optCount > 0 ? `
+            <div class="sw-import-q-opts" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:6px">
+              ${Array.from({ length: optCount }).map((_, oIdx) => {
+                const optVal = opts[oIdx] !== undefined ? opts[oIdx] : '';
+                const optHtml = (window.SWRenderer && typeof window.SWRenderer.renderOption === 'function')
+                  ? window.SWRenderer.renderOption(q, oIdx, optVal, { isAdmin: true })
+                  : escapeHtml(optVal);
+                const isCorr = (q.ans !== null && q.ans !== undefined && Number(q.ans) === oIdx);
+                return `
+                  <div class="sw-import-q-opt" style="display:flex;align-items:flex-start;gap:6px;padding:6px 8px;border-radius:6px;border:1px solid ${isCorr ? '#86efac' : '#e2e8f0'};background:${isCorr ? '#f0fdf4' : '#f8fafc'};font-size:12px">
+                    <b style="min-width:18px;color:#1e293b">${letters[oIdx] || (oIdx + 1)}.</b>
+                    <span style="flex:1;min-width:0">${optHtml}</span>
+                    ${isCorr ? '<span style="color:#15803d;font-weight:800">✓</span>' : ''}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          ` : ''}
         </div>
-      </div>
+      `;
+    });
+    html += `</div>`;
+  }
+
+  if (imgs.length > 0) {
+    html += `
+      <details class="sw-extraction-diagnostics" style="margin-top:10px;background:#ffffff;border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px">
+        <summary style="cursor:pointer;font-size:12px;font-weight:700;color:#0369a1;user-select:none">
+          Extraction diagnostics / source crops (${imgs.length} source crop${imgs.length === 1 ? '' : 's'})
+        </summary>
+        <div class="sw-source-crops-grid" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px">
     `;
-  });
+
+    imgs.forEach((img, i) => {
+      const meta = resolveCropMetadata(img, qs);
+      html += `
+        <div class="sw-source-crop-card" data-crop-role="${escapeHtml(meta.role || 'source_crop')}" style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:6px;text-align:center;min-width:150px;max-width:200px;box-shadow:0 1px 2px rgba(0,0,0,0.04)">
+          <img src="${escapeHtml(meta.imgUrl)}" style="max-height:75px;max-width:100%;border-radius:4px;cursor:pointer;object-fit:contain;background:#fff" onclick="window.open(this.src, '_blank')" title="${escapeHtml(meta.label || 'Click to view full image in a new tab')}">
+          <div style="font-size:10.5px;color:#334155;margin-top:4px;font-weight:700">${escapeHtml([meta.label, meta.page].filter(Boolean).join(' • '))}</div>
+          <div style="font-size:10px;color:#0369a1;font-weight:600;margin-top:2px">Role: ${escapeHtml(meta.roleLabel)}</div>
+          <div style="margin-top:6px">
+            <select onchange="reassignExtractedImage('${context}', ${i}, this.value)" style="font-size:11px;padding:3px 5px;border-radius:4px;border:1px solid #94a3b8;background:#ffffff;width:100%;font-weight:700;color:#0f172a">
+              <option value="-1" ${meta.matchedQIdx < 0 ? 'selected' : ''}>— Unassigned —</option>
+              ${qs.map((q, qIdx) => {
+                const snippet = String(q.q || q.rawStemText || '').trim().slice(0, 26);
+                const optLabel = snippet ? `Q${q.num || (qIdx + 1)}: ${escapeHtml(snippet)}` : `Q${q.num || (qIdx + 1)}`;
+                return `<option value="${qIdx}" ${meta.matchedQIdx === qIdx ? 'selected' : ''}>${optLabel}</option>`;
+              }).join('')}
+            </select>
+          </div>
+        </div>
+      `;
+    });
+
+    html += `</div></details>`;
+  }
 
   barEl.innerHTML = html;
+  if (window.SWRenderer && typeof window.SWRenderer.renderMath === 'function') {
+    window.SWRenderer.renderMath(barEl);
+  }
 }
 
 function reassignExtractedImage(context, imgIdx, targetQIdx) {
@@ -5796,15 +5916,32 @@ function reassignExtractedImage(context, imgIdx, targetQIdx) {
 
   if (!questionsList || !imagesList || !imagesList[imgIdx]) return;
   const rawImg = imagesList[imgIdx];
-  const targetImg = (rawImg && typeof rawImg === 'object') ? (rawImg.dataUrl || rawImg.url || '') : rawImg;
-  const qIdx = parseInt(targetQIdx);
+  const meta = resolveCropMetadata(rawImg, questionsList);
+  const targetImg = meta.imgUrl;
+  const qIdx = parseInt(targetQIdx, 10);
 
   questionsList.forEach(q => {
+    if (!q) return;
     if (q.image === targetImg) delete q.image;
+    if (Array.isArray(q.optionImages)) {
+      q.optionImages = q.optionImages.map(oi => (oi === targetImg ? '' : oi));
+    }
   });
 
   if (qIdx >= 0 && questionsList[qIdx] && targetImg) {
-    questionsList[qIdx].image = targetImg;
+    const targetQ = questionsList[qIdx];
+    if (meta.role === 'option' && Number.isInteger(meta.optionIndex) && meta.optionIndex >= 0) {
+      if (!Array.isArray(targetQ.optionImages)) targetQ.optionImages = ['', '', '', ''];
+      targetQ.optionImages[meta.optionIndex] = targetImg;
+    } else {
+      targetQ.image = targetImg;
+    }
+    if (rawImg && typeof rawImg === 'object') {
+      rawImg.questionIndex = qIdx;
+      rawImg.questionNum = targetQ.num || (qIdx + 1);
+    }
+  } else if (rawImg && typeof rawImg === 'object') {
+    rawImg.questionIndex = -1;
   }
 
   renderExtractedImagesPreview(imagesList, barEl, questionsList, context);
@@ -6074,14 +6211,33 @@ async function requestAiStructurePdf(arrayBuffer, options = {}) {
     }
     const mapped = (Array.isArray(data.questions) ? data.questions : []).map((q, i) => mapAiQuestionToServerWorld(q, i));
     const extractedImages = [];
-    mapped.forEach(q => {
+    mapped.forEach((q, qIdx) => {
+      const qNum = q.num || (qIdx + 1);
+      const page = (q.sourcePages && q.sourcePages[0]) || 1;
       if (q.image && q.image.startsWith('data:')) {
-        extractedImages.push({ dataUrl: q.image, label: 'Q' + q.num + (q.visualFallbackStem ? ' stem crop' : ' diagram'), page: (q.sourcePages && q.sourcePages[0]) || 1 });
+        const role = q.visualFallbackStem ? 'stem_crop' : 'diagram';
+        extractedImages.push({
+          dataUrl: q.image,
+          role,
+          questionIndex: qIdx,
+          questionNum: qNum,
+          label: `Q${qNum} ${q.visualFallbackStem ? 'Stem crop' : 'Diagram'}`,
+          page
+        });
       }
       if (Array.isArray(q.optionImages)) {
         q.optionImages.forEach((oi, oiIdx) => {
           if (oi && oi.startsWith('data:')) {
-            extractedImages.push({ dataUrl: oi, label: `Q${q.num} opt ${oiIdx + 1}`, page: (q.sourcePages && q.sourcePages[0]) || 1 });
+            const optLetter = String.fromCharCode(65 + oiIdx);
+            extractedImages.push({
+              dataUrl: oi,
+              role: 'option',
+              questionIndex: qIdx,
+              questionNum: qNum,
+              optionIndex: oiIdx,
+              label: `Q${qNum} Option ${optLetter}`,
+              page
+            });
           }
         });
       }
@@ -6377,13 +6533,23 @@ async function parseBundleFile(file) {
   });
 
   const images = [];
-  for (const q of questions) {
-    if (q.stem_image) images.push({ dataUrl: q.stem_image, label: `Q${q.num} stem crop` });
-    else if (q.image) images.push({ dataUrl: q.image, label: `Q${q.num} figure` });
-    if (Array.isArray(q.optionImages)) {
-      q.optionImages.forEach((u, oi) => { if (u) images.push({ dataUrl: u, label: `Q${q.num} opt ${oi + 1}` }); });
+  questions.forEach((q, qIdx) => {
+    const qNum = q.num || (qIdx + 1);
+    const page = (q.sourcePages && q.sourcePages[0]) || 1;
+    if (q.stem_image) {
+      images.push({ dataUrl: q.stem_image, role: 'stem_crop', questionIndex: qIdx, questionNum: qNum, label: `Q${qNum} Stem crop`, page });
+    } else if (q.image) {
+      images.push({ dataUrl: q.image, role: 'diagram', questionIndex: qIdx, questionNum: qNum, label: `Q${qNum} Diagram`, page });
     }
-  }
+    if (Array.isArray(q.optionImages)) {
+      q.optionImages.forEach((u, oi) => {
+        if (u) {
+          const optLetter = String.fromCharCode(65 + oi);
+          images.push({ dataUrl: u, role: 'option', questionIndex: qIdx, questionNum: qNum, optionIndex: oi, label: `Q${qNum} Option ${optLetter}`, page });
+        }
+      });
+    }
+  });
   const diagnosticReport = typeof generateExtractionDiagnosticReport === 'function'
     ? generateExtractionDiagnosticReport(questions, [])
     : [];
