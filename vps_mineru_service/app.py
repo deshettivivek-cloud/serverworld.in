@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Cloud MinerU HTTP Service for ServerWorld VPS.
-Runs MinerU in basic ONNX CPU mode behind FastAPI and returns ServerWorld-normalized questions.
+Runs MinerU in standard ONNX CPU mode behind FastAPI and returns ServerWorld-normalized questions.
 """
 
 from __future__ import annotations
@@ -118,6 +118,9 @@ def _run_mineru(args: List[str], timeout: int = 60) -> subprocess.CompletedProce
     )
 
 
+_REAL_RUN_MINERU = _run_mineru
+
+
 def _read_mem_available_bytes(meminfo_path: Path = Path("/proc/meminfo")) -> Optional[int]:
     try:
         text = meminfo_path.read_text(encoding="utf-8", errors="replace")
@@ -157,6 +160,9 @@ def _stop_mineru_if_idle() -> None:
         _mineru_lock.release()
 
 
+MINERU_TIER = os.environ.get("MINERU_TIER", "standard").strip() or "standard"
+
+
 def _ensure_mineru_server() -> Optional[str]:
     st = _run_mineru([MINERU_BIN, "server", "status"], timeout=20)
     already_running = st.returncode == 0 and "MinerU Server" in (st.stdout or "")
@@ -164,8 +170,23 @@ def _ensure_mineru_server() -> Optional[str]:
         start_res = _run_mineru([MINERU_BIN, "server", "start"], timeout=60)
         if start_res.returncode != 0:
             return f"Failed to start MinerU server: {(start_res.stderr or start_res.stdout).strip()}"
-    _run_mineru([MINERU_BIN, "config", "set", "parse_server.local.managed_tier", "basic"], timeout=20)
-    _run_mineru([MINERU_BIN, "config", "set", "parse_server.local.mode", "managed"], timeout=20)
+    tier_res = _run_mineru([MINERU_BIN, "config", "set", "parse_server.local.managed_tier", MINERU_TIER], timeout=20)
+    if tier_res.returncode != 0:
+        return f"Failed to configure MinerU tier '{MINERU_TIER}': {(tier_res.stderr or tier_res.stdout).strip()}"
+    mode_res = _run_mineru([MINERU_BIN, "config", "set", "parse_server.local.mode", "managed"], timeout=20)
+    if mode_res.returncode != 0:
+        return f"Failed to enable MinerU local managed mode: {(mode_res.stderr or mode_res.stdout).strip()}"
+    # Wait for managed parse-server (port 16580) on the VPS to finish preloading ONNX models
+    if Path("/opt/serverworld-mineru").is_dir() and _run_mineru is _REAL_RUN_MINERU:
+        deadline = time.time() + 45.0
+        while time.time() < deadline:
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:16580/health", timeout=2) as resp:
+                    if resp.status == 200:
+                        return None
+            except Exception:
+                pass
+            time.sleep(1.5)
     return None
 
 
@@ -392,7 +413,7 @@ def structure_pdf(
             timed_out_full = False
             try:
                 res = _run_mineru(
-                    [MINERU_BIN, "parse", str(pdf_path), "--pages", pages, "--tier", "basic", "--wait", str(PARSE_TIMEOUT_SEC), "--output", str(md_path)],
+                    [MINERU_BIN, "parse", str(pdf_path), "--pages", pages, "--tier", MINERU_TIER, "--wait", str(PARSE_TIMEOUT_SEC), "--output", str(md_path)],
                     timeout=PARSE_TIMEOUT_SEC + 30,
                 )
             except subprocess.TimeoutExpired:
@@ -404,7 +425,7 @@ def structure_pdf(
                 used_pages = "1-3"
                 try:
                     res = _run_mineru(
-                        [MINERU_BIN, "parse", str(pdf_path), "--pages", "1-3", "--tier", "basic", "--wait", "90", "--output", str(md_path)],
+                        [MINERU_BIN, "parse", str(pdf_path), "--pages", "1-3", "--tier", MINERU_TIER, "--wait", "90", "--output", str(md_path)],
                         timeout=110,
                     )
                 except subprocess.TimeoutExpired:
@@ -530,6 +551,11 @@ def _geometry_question_to_serverworld(gq: Dict[str, Any], out_dir: Path) -> Dict
         if figure:
             content_blocks.append({"type": "IMAGE", "ref": "image", "value": figure})
 
+    is_part_b_desc = len(opts_text) == 0 and bool(re.search(r"\bpart\s*[-–—]?\s*b\b", section, re.I))
+    if is_part_b_desc:
+        review_flags = [f for f in review_flags if f != "options_not_found"]
+        flags["review"] = review_flags
+
     signals: List[Dict[str, str]] = [
         {"severity": "WARNING", "code": f.upper(), "message": f}
         for f in review_flags
@@ -556,7 +582,7 @@ def _geometry_question_to_serverworld(gq: Dict[str, Any], out_dir: Path) -> Dict
         "explanation": "",
         "topic": section or "General",
         "section": section,
-        "questionType": "MCQ",
+        "questionType": "DESCRIPTIVE" if is_part_b_desc else "MCQ",
         "passage": "",
         "stem_image": stem_img_uri or None,
         "content_blocks": content_blocks,

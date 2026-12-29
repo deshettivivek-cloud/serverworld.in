@@ -6008,7 +6008,11 @@ function mapAiQuestionToServerWorld(aiQ, idx) {
   const hasDiag = !!(aiQ && aiQ.has_diagram);
   const qNum = (aiQ && aiQ.num !== undefined && aiQ.num !== null && String(aiQ.num).trim() !== '') ? aiQ.num : (idx + 1);
   const existingSignals = (aiQ && aiQ.uncertainty && Array.isArray(aiQ.uncertainty.signals)) ? aiQ.uncertainty.signals.slice() : [];
-  const signals = existingSignals.length ? existingSignals : [{ severity: 'WARNING', code: 'AI_GENERATED_NEEDS_REVIEW', message: 'Structured by optional local parser; requires admin verification.' }];
+  const qtUpper = String((aiQ && aiQ.questionType) || (rawOpts.length === 0 ? 'DESCRIPTIVE' : 'MCQ')).toUpperCase();
+  const filteredSignals = (qtUpper === 'DESCRIPTIVE' || qtUpper === 'FILL_IN_THE_BLANK')
+    ? existingSignals.filter(s => !/^(?:MISSING_OPTIONS|INCOMPLETE_OPTIONS|missing_options|fewer_than_4_options)$/i.test(String(s.code || '')))
+    : existingSignals;
+  const signals = filteredSignals.length ? filteredSignals : [{ severity: 'WARNING', code: 'AI_GENERATED_NEEDS_REVIEW', message: 'Structured by optional local parser; requires admin verification.' }];
   if (parsedAns === null && rawOpts.length > 0 && !signals.some(s => s.code === 'MISSING_ANSWER_KEY')) {
     signals.push({ severity: 'WARNING', code: 'MISSING_ANSWER_KEY', message: 'No explicit answer key found in source.' });
   }

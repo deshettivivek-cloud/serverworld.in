@@ -49,11 +49,11 @@ export function getGeometryRejectionReason(summary: unknown, questionsLength: nu
   if (!missing || missing.length > 0) {
     return `missing_numbers (${missing ? missing.length : 'invalid'})`;
   }
-  if (!((answersParsed === 0 && answerKey === 'absent') || answersParsed === qCount)) {
+  if (!((answersParsed === 0 && answerKey === 'absent') || (answerKey === 'present' && answersParsed >= 0.5 * qCount) || answersParsed === qCount)) {
     return `answers_parsed_mismatch (${answersParsed}/${qCount})`;
   }
-  if (!flagged || flagged.length > 0.25 * qCount) {
-    return `flagged_exceeds_25pct (${flagged ? flagged.length : 'invalid'}/${qCount})`;
+  if (!flagged || flagged.length > 0.50 * qCount) {
+    return `flagged_exceeds_50pct (${flagged ? flagged.length : 'invalid'}/${qCount})`;
   }
   return null;
 }

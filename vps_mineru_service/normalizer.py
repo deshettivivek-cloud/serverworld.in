@@ -310,7 +310,8 @@ def build_serverworld_question(
                 "message": f"{len(unresolved_images or []) or 1} referenced diagram/option image(s) could not be resolved automatically.",
             }
         )
-    if len(clean_opts) < 2 and not (len(opt_imgs) == 4 and any(opt_imgs)):
+    is_explicit_non_mcq = (question_type in ("DESCRIPTIVE", "FILL_IN_THE_BLANK")) or bool(section and re.search(r"\bpart\s*[-–—]?\s*b\b", section, re.I))
+    if not is_explicit_non_mcq and len(clean_opts) < 2 and not (len(opt_imgs) == 4 and any(opt_imgs)):
         signals.append(
             {
                 "severity": "CRITICAL",
@@ -318,7 +319,7 @@ def build_serverworld_question(
                 "message": f"Only {len(clean_opts)} option(s) extracted.",
             }
         )
-    elif len(clean_opts) < 4 and not (len(opt_imgs) == 4 and any(opt_imgs)):
+    elif not is_explicit_non_mcq and len(clean_opts) < 4 and not (len(opt_imgs) == 4 and any(opt_imgs)):
         signals.append(
             {
                 "severity": "WARNING",
@@ -856,7 +857,8 @@ def enrich_questions_from_source_pdf(questions: List[Dict[str, Any]], pdf_path: 
                     if "MISSING_OPTIONS" in sig_codes:
                         # MinerU swallowed options into the stem (e.g. Q24 $$ blocks or Q60 trailing 1)/2)).
                         stem_cand = re.sub(r"(?:\n?\s*\$\$\s*[\s\S]*?\s*\$\$\s*)+$", "", q.get("q", "")).strip()
-                        stem_cand = re.sub(r"(?:\n?\s*[1-4]\)\s*)+$", "", stem_cand).strip()
+                        stem_cand = re.sub(r"(?:\n?\s*[1-4]\)\s*[^\n]*)+$", "", stem_cand).strip()
+                        stem_cand = re.sub(r"(?:\n?\s*[1-4]\s+[A-Z0-9][^\n]*)$", "", stem_cand).strip()
                         stem_uri = to_uri(gq.get("stem_image"))
                         if stem_uri and not q.get("originalStemCrop"):
                             q["originalStemCrop"] = stem_uri

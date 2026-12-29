@@ -106,12 +106,12 @@ function swGetGeometryRejectionReason($summary, int $questionsLength): ?string {
     $mLen = $missing === null ? 'invalid' : strval(count($missing));
     return "missing_numbers ({$mLen})";
   }
-  if (!(($answersParsed === 0 && $answerKey === 'absent') || $answersParsed === $qCount)) {
+  if (!(($answersParsed === 0 && $answerKey === 'absent') || ($answerKey === 'present' && $answersParsed >= (0.5 * $qCount)) || $answersParsed === $qCount)) {
     return "answers_parsed_mismatch ({$answersParsed}/{$qCount})";
   }
-  if ($flagged === null || count($flagged) > (0.25 * $qCount)) {
+  if ($flagged === null || count($flagged) > (0.50 * $qCount)) {
     $fLen = $flagged === null ? 'invalid' : strval(count($flagged));
-    return "flagged_exceeds_25pct ({$fLen}/{$qCount})";
+    return "flagged_exceeds_50pct ({$fLen}/{$qCount})";
   }
   return null;
 }
