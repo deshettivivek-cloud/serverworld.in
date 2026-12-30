@@ -7854,9 +7854,19 @@ function buildResultsExportMatrix(examIdFilter){
 
   exportData.forEach((r, rIdx) => {
     const ex = allExamsById[String(r.examId || '')] || null;
+    const exQs = (ex && Array.isArray(ex.questions)) ? ex.questions : [];
     const sols = (Array.isArray(r.solutions) && r.solutions.length)
-      ? r.solutions
-      : ((ex && Array.isArray(ex.questions)) ? ex.questions : []);
+      ? r.solutions.map((it, qIdx) => {
+          const origQ = exQs.find(q => (it.num !== undefined && q.num !== undefined && String(q.num) === String(it.num))) || exQs[qIdx] || {};
+          return {
+            ...origQ,
+            ...it,
+            topic: it.topic || origQ.topic || origQ.subject || '',
+            marks: (it.marks !== undefined && it.marks !== null) ? it.marks : origQ.marks,
+            negative_marks: (it.negative_marks !== undefined && it.negative_marks !== null) ? it.negative_marks : origQ.negative_marks
+          };
+        })
+      : exQs;
     const totalQ = sols.length;
     const rMax = parseFloat(r.totalMarks || r.total || totalQ || 0);
     const defaultQMark = (totalQ > 0 && rMax > 0 && Math.abs(rMax - (totalQ * 4)) < 0.01) ? 4.0 : 1.0;

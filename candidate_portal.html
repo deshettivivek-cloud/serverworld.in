@@ -6604,31 +6604,53 @@ function ServerWorldSwitchSec(secIdx, el){
   renderServerWorldQ();
 }
 
+let ServerWorldEndTime = 0;
+let ServerWorldTimerVisHandler = null;
+
 function startServerWorldTimer(){
   if(ServerWorldTimer) clearInterval(ServerWorldTimer);
+  if(ServerWorldTimerVisHandler){
+    document.removeEventListener('visibilitychange', ServerWorldTimerVisHandler);
+    ServerWorldTimerVisHandler = null;
+  }
   if(!ServerWorldTimeLeft || ServerWorldTimeLeft <= 0){
     let durationMins = ServerWorldCurrentExam.duration || 15;
     ServerWorldTimeLeft = durationMins * 60;
   }
+  ServerWorldEndTime = Date.now() + (ServerWorldTimeLeft * 1000);
+  let autoSubmitted = false;
 
   function updateDisplay(){
     let m = Math.floor(ServerWorldTimeLeft / 60);
     let s = ServerWorldTimeLeft % 60;
     $('ServerWorldTimeLeft').innerText = (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
   }
-  updateDisplay();
 
-  ServerWorldTimer = setInterval(() => {
-    ServerWorldTimeLeft--;
+  function tickTimer(){
+    if(autoSubmitted) return;
+    ServerWorldTimeLeft = Math.max(0, Math.ceil((ServerWorldEndTime - Date.now()) / 1000));
     updateDisplay();
     if(ServerWorldTimeLeft <= 0){
+      autoSubmitted = true;
       clearInterval(ServerWorldTimer);
+      ServerWorldTimer = null;
+      if(ServerWorldTimerVisHandler){
+        document.removeEventListener('visibilitychange', ServerWorldTimerVisHandler);
+        ServerWorldTimerVisHandler = null;
+      }
       swUpdateSubmitButtonState();
       ServerWorldInternalDialogActive = true;
       showExamToast('⏳ Examination time has expired. Submitting responses...', '⏳', 3000);
-      setTimeout(() => { ServerWorldSubmit(true); }, 800);
+      ServerWorldSubmit(true);
     }
-  }, 1000);
+  }
+
+  updateDisplay();
+  ServerWorldTimer = setInterval(tickTimer, 1000);
+  ServerWorldTimerVisHandler = () => {
+    if(document.visibilityState === 'visible') tickTimer();
+  };
+  document.addEventListener('visibilitychange', ServerWorldTimerVisHandler);
   swUpdateSubmitButtonState();
 }
 
@@ -7380,9 +7402,21 @@ function showResultDetail(res){
 
   // Assessment Breakdown: Subject-wise AND Section-wise Results
   let swContainer = $('swStrengthsWeaknessContainer');
+  const examObjForRes = exams.find(e => String(e.id) === String(res.examId) || e.title === res.examTitle) || null;
+  const examQsForRes = (examObjForRes && Array.isArray(examObjForRes.questions)) ? examObjForRes.questions : [];
   let solSource = (res.solutions && Array.isArray(res.solutions) && res.solutions.length > 0)
-    ? res.solutions
-    : (exams.find(e => e.id === res.examId || e.title === res.examTitle)?.questions || []);
+    ? res.solutions.map((item, idx) => {
+        const origQ = examQsForRes.find(q => (item.num !== undefined && q.num !== undefined && String(q.num) === String(item.num))) || examQsForRes[idx] || {};
+        return {
+          ...origQ,
+          ...item,
+          topic: (item.topic || origQ.topic || origQ.subject || 'General'),
+          section: (item.section || origQ.section || item.topic || origQ.topic || origQ.subject || 'General'),
+          marks: (item.marks !== undefined && item.marks !== null) ? item.marks : origQ.marks,
+          negative_marks: (item.negative_marks !== undefined && item.negative_marks !== null) ? item.negative_marks : (origQ.negative_marks !== undefined ? origQ.negative_marks : (examObjForRes && examObjForRes.negativeMarks))
+        };
+      })
+    : examQsForRes;
 
   const buildBreakdownMap = (groupByFn) => {
     const map = {};
@@ -7428,8 +7462,8 @@ function showResultDetail(res){
     return map;
   };
 
-  const subjectMap = buildBreakdownMap((item) => (item.topic || 'General').trim());
-  const sectionMap = buildBreakdownMap((item) => (item.section || item.topic || 'General').trim());
+  const subjectMap = buildBreakdownMap((item) => (item.topic || item.subject || 'General').trim());
+  const sectionMap = buildBreakdownMap((item) => (item.section || item.topic || item.subject || 'General').trim());
 
   const renderBreakdownTable = (title, map) => {
     const keys = Object.keys(map);
