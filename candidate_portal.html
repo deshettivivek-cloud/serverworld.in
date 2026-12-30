@@ -6401,11 +6401,11 @@ function stopServerWorldHeartbeat(){
 }
 
 function swGetExamSettings(exam){
-  const s = (exam && Array.isArray(exam.questions) && exam.questions[0] && exam.questions[0]._examSettings) || {};
+  const s = (exam && Array.isArray(exam.questions) && (exam.questions.find(q => q && q._examSettings)?._examSettings)) || {};
   return {
     shuffleQuestions: exam && exam.shuffleQuestions !== undefined ? !!exam.shuffleQuestions : (s.shuffleQuestions !== undefined ? !!s.shuffleQuestions : true),
     shuffleOptions: exam && exam.shuffleOptions !== undefined ? !!exam.shuffleOptions : (s.shuffleOptions !== undefined ? !!s.shuffleOptions : true),
-    disableManualSubmit: exam && exam.disableManualSubmit !== undefined ? !!exam.disableManualSubmit : !!s.disableManualSubmit
+    disableManualSubmit: exam && exam.disableManualSubmit !== undefined ? !!exam.disableManualSubmit : (s.disableManualSubmit !== undefined ? !!s.disableManualSubmit : true)
   };
 }
 
