@@ -58,13 +58,18 @@ qs1.forEach((q) => {
   assert.equal(mapped[q._origIdx], baseQs[q._origIdx].ans, `Mapped answer for Q${q.num} must match original key`);
 });
 
-// 3. Submit button disabled while timer > 0, manual submit blocked, forced auto-submit works
+// 3. Submit button disabled while timer > 120s, enabled in last 2 min (<= 120s), forced auto-submit works
+env.ServerWorldTimeLeft = 180;
 env.swUpdateSubmitButtonState();
 assert.equal(submitBtn.disabled, true);
-assert.equal(submitBtn.innerText, 'Auto-submits when time ends');
+assert.equal(submitBtn.innerText, 'Submit unlocks in last 2 min');
 env.__submitted = false;
 env.ServerWorldSubmit(false);
-assert.equal(env.__submitted, false, 'Manual submit must be blocked while timer > 0');
+assert.equal(env.__submitted, false, 'Manual submit must be blocked while timer > 120s');
+env.ServerWorldTimeLeft = 120;
+env.swUpdateSubmitButtonState();
+assert.equal(submitBtn.disabled, false, 'Submit button must unlock in the last 2 minutes');
+assert.equal(submitBtn.innerText, 'Submit exam');
 env.ServerWorldTimeLeft = 0;
 env.swUpdateSubmitButtonState();
 assert.equal(submitBtn.disabled, false);

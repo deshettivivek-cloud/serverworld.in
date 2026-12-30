@@ -6503,12 +6503,12 @@ function swUpdateSubmitButtonState(){
   const btn = document.querySelector('.mtz-btn-submit');
   if(!btn) return;
   const cfg = swGetExamSettings(ServerWorldCurrentExam);
-  const locked = !!(cfg.disableManualSubmit && ServerWorldTimeLeft > 0);
+  const locked = !!(cfg.disableManualSubmit && ServerWorldTimeLeft > 120);
   btn.disabled = locked;
   btn.style.opacity = locked ? '0.55' : '1';
   btn.style.cursor = locked ? 'not-allowed' : 'pointer';
-  btn.innerText = locked ? 'Auto-submits when time ends' : 'Submit exam';
-  btn.title = locked ? 'Manual submit is disabled until the timer completes.' : '';
+  btn.innerText = locked ? 'Submit unlocks in last 2 min' : 'Submit exam';
+  btn.title = locked ? 'Manual submit is enabled only during the last 2 minutes of the exam.' : '';
 }
 
 function autoSaveResponse(qIdx, selectedOption, isMarked){
@@ -6630,6 +6630,7 @@ function startServerWorldTimer(){
     if(autoSubmitted) return;
     ServerWorldTimeLeft = Math.max(0, Math.ceil((ServerWorldEndTime - Date.now()) / 1000));
     updateDisplay();
+    swUpdateSubmitButtonState();
     if(ServerWorldTimeLeft <= 0){
       autoSubmitted = true;
       clearInterval(ServerWorldTimer);
@@ -7012,8 +7013,8 @@ function ServerWorldSubmit(forced){
     executeFinalSubmit();
     return;
   }
-  if(swGetExamSettings(ServerWorldCurrentExam).disableManualSubmit && ServerWorldTimeLeft > 0){
-    showExamToast('⏳ Submit is disabled until the timer ends. Exam will auto-submit automatically.', '🔒', 3000);
+  if(swGetExamSettings(ServerWorldCurrentExam).disableManualSubmit && ServerWorldTimeLeft > 120){
+    showExamToast('⏳ Submit is enabled only in the last 2 minutes of the exam.', '🔒', 3000);
     return;
   }
   ServerWorldInternalDialogActive = true;
