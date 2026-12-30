@@ -6400,14 +6400,131 @@ function stopServerWorldHeartbeat(){
   window.removeEventListener('offline', onExamNetworkOffline);
 }
 
+function swGetExamSettings(exam){
+  const s = (exam && Array.isArray(exam.questions) && exam.questions[0] && exam.questions[0]._examSettings) || {};
+  return {
+    shuffleQuestions: exam && exam.shuffleQuestions !== undefined ? !!exam.shuffleQuestions : (s.shuffleQuestions !== undefined ? !!s.shuffleQuestions : true),
+    shuffleOptions: exam && exam.shuffleOptions !== undefined ? !!exam.shuffleOptions : (s.shuffleOptions !== undefined ? !!s.shuffleOptions : true),
+    disableManualSubmit: exam && exam.disableManualSubmit !== undefined ? !!exam.disableManualSubmit : !!s.disableManualSubmit
+  };
+}
+
+function swSeededRng(seedStr){
+  let h = 2166136261 >>> 0;
+  for(let i = 0; i < seedStr.length; i++){
+    h ^= seedStr.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return function(){
+    h = (h + 0x6D2B79F5) | 0;
+    let t = Math.imul(h ^ (h >>> 15), 1 | h);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function swShuffleArray(arr, rng){
+  const a = arr.slice();
+  for(let i = a.length - 1; i > 0; i--){
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = a[i]; a[i] = a[j]; a[j] = tmp;
+  }
+  return a;
+}
+
+function swApplyStudentShuffle(questions, exam){
+  const list = Array.isArray(questions) ? questions : [];
+  if(list.length === 0) return [];
+  const cfg = swGetExamSettings(exam);
+  const roll = (typeof activeProfile !== 'undefined' && activeProfile && (activeProfile.roll || activeProfile.username)) || 'guest';
+  const baseSeed = String((exam && exam.id) || 'exam') + ':' + String(roll);
+
+  let working = list.map((q, idx) => ({ ...q, _origIdx: (q._origIdx !== undefined ? q._origIdx : idx) }));
+
+  if(cfg.shuffleQuestions && !working[0]._shuffledApplied){
+    const topicOrder = [];
+    const byTopic = {};
+    working.forEach(q => {
+      const t = (q.topic || 'General').trim();
+      if(!byTopic[t]){ byTopic[t] = []; topicOrder.push(t); }
+      byTopic[t].push(q);
+    });
+    const out = [];
+    topicOrder.forEach((t, tIdx) => {
+      const rngQ = swSeededRng(baseSeed + ':q:' + tIdx);
+      out.push(...swShuffleArray(byTopic[t], rngQ));
+    });
+    working = out;
+  }
+
+  if(cfg.shuffleOptions){
+    working = working.map(q => {
+      if(q._shuffledApplied) return q;
+      const isBlank = (q.type === 'blank' || q.questionType === 'FILL_IN_THE_BLANK' || q.questionType === 'DESCRIPTIVE' || q.topic === 'Fill in the Blanks');
+      const opts = Array.isArray(q.opts) ? q.opts : [];
+      const optImgs = Array.isArray(q.optionImages) ? q.optionImages : [];
+      const optStruct = Array.isArray(q.options_structured) ? q.options_structured : [];
+      const count = Math.max(opts.length, optImgs.length);
+      const isTF = count === 2 && /^(true|false)$/i.test(String(opts[0] || '').trim());
+      if(isBlank || isTF || count < 2) return { ...q, _shuffledApplied: true };
+      const rngO = swSeededRng(baseSeed + ':opt:' + q._origIdx);
+      const perm = swShuffleArray(Array.from({ length: count }, (_, i) => i), rngO);
+      const cloned = { ...q, _optMap: perm, _shuffledApplied: true };
+      if(opts.length) cloned.opts = perm.map(oi => opts[oi] !== undefined ? opts[oi] : '');
+      if(optImgs.length) cloned.optionImages = perm.map(oi => optImgs[oi] || '');
+      if(optStruct.length) cloned.options_structured = perm.map(oi => optStruct[oi] || []);
+      if(q.ans !== null && q.ans !== undefined && Number.isInteger(Number(q.ans))){
+        const newAns = perm.indexOf(Number(q.ans));
+        if(newAns !== -1) cloned.ans = newAns;
+      }
+      return cloned;
+    });
+  }
+  return working;
+}
+
+function swMapAnswersToOriginal(ansObj){
+  const out = {};
+  const src = ansObj || {};
+  Object.keys(src).forEach(k => {
+    const dIdx = parseInt(k, 10);
+    const q = ServerWorldQuestions[dIdx];
+    const origIdx = (q && q._origIdx !== undefined) ? q._origIdx : dIdx;
+    let val = src[k];
+    if(q && Array.isArray(q._optMap) && Number.isInteger(Number(val)) && typeof val === 'number'){
+      val = q._optMap[val] !== undefined ? q._optMap[val] : val;
+    }
+    out[origIdx] = val;
+  });
+  return out;
+}
+
+function swUpdateSubmitButtonState(){
+  const btn = document.querySelector('.mtz-btn-submit');
+  if(!btn) return;
+  const cfg = swGetExamSettings(ServerWorldCurrentExam);
+  const locked = !!(cfg.disableManualSubmit && ServerWorldTimeLeft > 0);
+  btn.disabled = locked;
+  btn.style.opacity = locked ? '0.55' : '1';
+  btn.style.cursor = locked ? 'not-allowed' : 'pointer';
+  btn.innerText = locked ? 'Auto-submits when time ends' : 'Submit exam';
+  btn.title = locked ? 'Manual submit is disabled until the timer completes.' : '';
+}
+
 function autoSaveResponse(qIdx, selectedOption, isMarked){
   if(!ServerWorldAttemptToken || ServerWorldAttemptLocked || ServerWorldSubmissionInFlight) return;
   if(ServerWorldAttemptBackend === 'supabase'){
     updateSyncStatusPill(navigator.onLine === false ? 'offline' : 'online', 0);
     return;
   }
+  const q = ServerWorldQuestions[qIdx];
+  const origIdx = (q && q._origIdx !== undefined) ? q._origIdx : qIdx;
+  let origOpt = selectedOption;
+  if(q && Array.isArray(q._optMap) && typeof selectedOption === 'number' && Number.isInteger(selectedOption)){
+    origOpt = q._optMap[selectedOption] !== undefined ? q._optMap[selectedOption] : selectedOption;
+  }
   const token = ServerWorldAttemptToken;
-  const queued = enqueuePendingResponse(token, qIdx, selectedOption, isMarked);
+  const queued = enqueuePendingResponse(token, origIdx, origOpt, isMarked);
   if(navigator.onLine === false){
     updateSyncStatusPill('offline', queued.length);
     return;
@@ -6426,6 +6543,7 @@ function loadServerWorldQuestions(){
   if(!ServerWorldQuestions || ServerWorldQuestions.length === 0){
     ServerWorldQuestions = (ServerWorldCurrentExam && ServerWorldCurrentExam.questions) ? ServerWorldCurrentExam.questions : [];
   }
+  ServerWorldQuestions = swApplyStudentShuffle(ServerWorldQuestions, ServerWorldCurrentExam);
   let examTopics = [...new Set(ServerWorldQuestions.map(q => q.topic).filter(Boolean))];
   if(examTopics.length > 0){
     ServerWorldExamCourses = examTopics;
@@ -6445,6 +6563,7 @@ function loadServerWorldQuestions(){
   renderServerWorldQ();
   renderServerWorldPal();
   makeServerWorldWM();
+  swUpdateSubmitButtonState();
 }
 
 function renderSectionsBar(){
@@ -6504,11 +6623,13 @@ function startServerWorldTimer(){
     updateDisplay();
     if(ServerWorldTimeLeft <= 0){
       clearInterval(ServerWorldTimer);
+      swUpdateSubmitButtonState();
       ServerWorldInternalDialogActive = true;
       showExamToast('⏳ Examination time has expired. Submitting responses...', '⏳', 3000);
       setTimeout(() => { ServerWorldSubmit(true); }, 800);
     }
   }, 1000);
+  swUpdateSubmitButtonState();
 }
 
 function makeServerWorldWM(){
@@ -6572,8 +6693,17 @@ function renderServerWorldQ(){
   if($('ServerWorldQProgress')) $('ServerWorldQProgress').innerText = `Question ${qNum} of ${totalQ}`;
   if($('mtzPalQCount')) $('mtzPalQCount').innerText = `Q${qNum} / ${totalQ}`;
 
-  // Check if Fill-in-the-Blank question
-  let isBlankQ = (q.type === 'blank' || q.topic === 'Fill in the Blanks' || (q.q && q.q.includes('__________')));
+  // Check if Fill-in-the-Blank / Numerical / Descriptive question
+  const qtUpper = String(q.questionType || '').toUpperCase();
+  const hasOptImgs = Array.isArray(q.optionImages) && q.optionImages.some(Boolean);
+  let isBlankQ = (
+    q.type === 'blank' ||
+    qtUpper === 'FILL_IN_THE_BLANK' ||
+    qtUpper === 'DESCRIPTIVE' ||
+    q.topic === 'Fill in the Blanks' ||
+    (q.q && q.q.includes('__________')) ||
+    (Array.isArray(opts) && opts.length === 1 && !hasOptImgs)
+  );
   if($('mtzPalQType')) $('mtzPalQType').innerText = isBlankQ ? 'Fill in Blank' : 'MCQ';
 
   let currentVal = ServerWorldAnswers[ServerWorldCurrentQ];
@@ -6860,6 +6990,10 @@ function ServerWorldSubmit(forced){
     executeFinalSubmit();
     return;
   }
+  if(swGetExamSettings(ServerWorldCurrentExam).disableManualSubmit && ServerWorldTimeLeft > 0){
+    showExamToast('⏳ Submit is disabled until the timer ends. Exam will auto-submit automatically.', '🔒', 3000);
+    return;
+  }
   ServerWorldInternalDialogActive = true;
   let totalCount = ServerWorldQuestions.length;
   let ansCount = Object.keys(ServerWorldAnswers).length;
@@ -6915,7 +7049,7 @@ async function executeFinalSubmit(){
       const sbSub = await dbCandidateSubmitAttempt({
         examId: ServerWorldCurrentExam.id,
         attemptToken: ServerWorldAttemptToken,
-        answers: ServerWorldAnswers,
+        answers: swMapAnswersToOriginal(ServerWorldAnswers),
         tabSwitchCount: ServerWorldTabSwitchCount,
         fullscreenExitCount: ServerWorldFullscreenExitCount,
         timeTakenSeconds: Math.max(1, Math.floor((Date.now() - ServerWorldExamStartTime) / 1000))
@@ -6959,7 +7093,7 @@ async function executeFinalSubmit(){
         const sbSub = await dbCandidateSubmitAttempt({
           examId: ServerWorldCurrentExam.id,
           attemptToken: ServerWorldAttemptToken,
-          answers: ServerWorldAnswers,
+          answers: swMapAnswersToOriginal(ServerWorldAnswers),
           tabSwitchCount: ServerWorldTabSwitchCount,
           fullscreenExitCount: ServerWorldFullscreenExitCount,
           timeTakenSeconds: Math.max(1, Math.floor((Date.now() - ServerWorldExamStartTime) / 1000))
@@ -7051,7 +7185,7 @@ async function executeFinalSubmit(){
         const sbSub = await dbCandidateSubmitAttempt({
           examId: ServerWorldCurrentExam.id,
           attemptToken: ServerWorldAttemptToken,
-          answers: ServerWorldAnswers,
+          answers: swMapAnswersToOriginal(ServerWorldAnswers),
           tabSwitchCount: ServerWorldTabSwitchCount,
           fullscreenExitCount: ServerWorldFullscreenExitCount,
           timeTakenSeconds: Math.max(1, Math.floor((Date.now() - ServerWorldExamStartTime) / 1000))
@@ -7244,73 +7378,112 @@ function showResultDetail(res){
     `;
   }
 
-  // Assessment Breakdown (Strictly using genuine question topics or real summary; no invented statistics)
+  // Assessment Breakdown: Subject-wise AND Section-wise Results
   let swContainer = $('swStrengthsWeaknessContainer');
   let solSource = (res.solutions && Array.isArray(res.solutions) && res.solutions.length > 0)
     ? res.solutions
     : (exams.find(e => e.id === res.examId || e.title === res.examTitle)?.questions || []);
 
-  let topicMap = {};
-  if(solSource.length > 0){
+  const buildBreakdownMap = (groupByFn) => {
+    const map = {};
+    if(solSource.length === 0) return map;
     const perQDefaultMark = (solSource.length > 0 && totalMarks > 0 && Math.abs(totalMarks - solSource.length * 4) < 0.01) ? 4 : 1;
-    const distinctRawTopics = new Set(solSource.map(it => (it.topic || '').trim()).filter(Boolean));
-    const useSubjectFallback = (distinctRawTopics.size < 2);
     solSource.forEach((item, idx) => {
-      let t = (item.topic || '').trim();
-      if(useSubjectFallback){
-        const hint = ((item.topic || '') + ' ' + (item.explanation || '')).toUpperCase();
-        if(hint.includes('MATH')) t = 'Mathematics';
-        else if(hint.includes('PHYS')) t = 'Physics';
-        else if(hint.includes('CHEM')) t = 'Chemistry';
-        else if(solSource.length === 75){
-          const qn = parseInt(item.num || (idx + 1), 10);
-          if(qn >= 1 && qn <= 25) t = 'Mathematics';
-          else if(qn >= 26 && qn <= 50) t = 'Physics';
-          else if(qn >= 51 && qn <= 75) t = 'Chemistry';
-        }
-      }
-      if(t){
-        if(!topicMap[t]) topicMap[t] = { total: 0, correct: 0, marks: 0, maxMarks: 0 };
-        const qm = (totalMarks === 300 && solSource.length === 75) ? 4 : (parseFloat(item.marks) || perQDefaultMark);
-        topicMap[t].total++;
-        topicMap[t].maxMarks += qm;
-        let isCor = false;
-        if(item.isCorrect !== undefined) {
-          isCor = !!item.isCorrect;
-        } else if(res.userAnswers && res.userAnswers[idx] !== undefined) {
-          let uAns = res.userAnswers[idx].selected !== undefined ? res.userAnswers[idx].selected : res.userAnswers[idx];
-          isCor = (parseInt(uAns) === parseInt(item.ans));
-        }
-        if(isCor){
-          topicMap[t].correct++;
-          topicMap[t].marks += qm;
-        }
-      }
-    });
-  }
+      const key = groupByFn(item, idx) || 'General';
+      if(!map[key]) map[key] = { total: 0, attempted: 0, correct: 0, incorrect: 0, unanswered: 0, marks: 0, maxMarks: 0 };
+      const qm = (totalMarks === 300 && solSource.length === 75) ? 4 : (parseFloat(item.marks) || perQDefaultMark);
+      const qNeg = parseFloat(item.negative_marks) || 0;
+      map[key].total++;
+      map[key].maxMarks += qm;
 
-  let topicKeys = Object.keys(topicMap);
-  if(topicKeys.length >= 2){
-    $('swAnalysisTitle').innerText = 'Subject / Topic Performance Analysis';
-    let h = '';
-    topicKeys.forEach(tName => {
-      let tData = topicMap[tName];
-      let tAcc = tData.total > 0 ? Math.round((tData.correct / tData.total) * 100) : 0;
-      let colorClass = tAcc >= 70 ? '#059669' : (tAcc >= 40 ? '#d97706' : '#dc2626');
-      h += `
-        <div style="margin-bottom:10px">
-          <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:3px">
-            <span style="font-weight:700;color:#1e293b">• ${escapeHtml(tName)}</span>
-            <span style="font-weight:800;color:${colorClass}">${tData.marks}/${tData.maxMarks} Marks (${tData.correct}/${tData.total} • ${tAcc}%)</span>
-          </div>
-          <div style="height:8px;background:#e2e8f0;border-radius:4px;overflow:hidden">
-            <div style="height:100%;width:${tAcc}%;background:${colorClass};border-radius:4px"></div>
-          </div>
-        </div>
-      `;
+      let isAttempted = false;
+      let isCor = false;
+      if(item.isCorrect !== undefined){
+        const ua = item.userAns !== undefined ? item.userAns : item.selected;
+        isAttempted = (ua !== null && ua !== undefined && String(ua).trim() !== '' && ua !== -1);
+        isCor = !!item.isCorrect;
+      } else if(res.userAnswers && res.userAnswers[idx] !== undefined && res.userAnswers[idx] !== null){
+        const uAns = res.userAnswers[idx].selected !== undefined ? res.userAnswers[idx].selected : res.userAnswers[idx];
+        isAttempted = (uAns !== null && uAns !== undefined && String(uAns).trim() !== '' && uAns !== -1);
+        if(item.type === 'blank' || item.questionType === 'FILL_IN_THE_BLANK'){
+          const expected = String(item.correct_text || (item.opts && item.opts[0]) || '').trim().toLowerCase();
+          isCor = isAttempted && String(uAns).trim().toLowerCase() === expected;
+        } else {
+          isCor = isAttempted && (parseInt(uAns, 10) === parseInt(item.ans, 10));
+        }
+      }
+      if(!isAttempted){
+        map[key].unanswered++;
+      } else {
+        map[key].attempted++;
+        if(isCor){
+          map[key].correct++;
+          map[key].marks += qm;
+        } else {
+          map[key].incorrect++;
+          map[key].marks -= qNeg;
+        }
+      }
     });
-    swContainer.innerHTML = h;
-  } else {
+    return map;
+  };
+
+  const subjectMap = buildBreakdownMap((item) => (item.topic || 'General').trim());
+  const sectionMap = buildBreakdownMap((item) => (item.section || item.topic || 'General').trim());
+
+  const renderBreakdownTable = (title, map) => {
+    const keys = Object.keys(map);
+    if(keys.length === 0) return '';
+    return `
+      <div style="margin-bottom:14px">
+        <div style="font-size:12px;font-weight:800;color:#1e3a8a;text-transform:uppercase;margin-bottom:6px">${escapeHtml(title)}</div>
+        <div style="overflow-x:auto">
+          <table style="width:100%;border-collapse:collapse;font-size:12px;background:#fff;border:1px solid #e2e8f0;border-radius:6px">
+            <thead>
+              <tr style="background:#f8fafc;color:#475569;text-align:left">
+                <th style="padding:6px 8px;border-bottom:1px solid #e2e8f0">Name</th>
+                <th style="padding:6px 8px;border-bottom:1px solid #e2e8f0">Qs</th>
+                <th style="padding:6px 8px;border-bottom:1px solid #e2e8f0">Att</th>
+                <th style="padding:6px 8px;border-bottom:1px solid #e2e8f0;color:#15803d">✓</th>
+                <th style="padding:6px 8px;border-bottom:1px solid #e2e8f0;color:#b91c1c">✗</th>
+                <th style="padding:6px 8px;border-bottom:1px solid #e2e8f0">Skip</th>
+                <th style="padding:6px 8px;border-bottom:1px solid #e2e8f0">Marks</th>
+                <th style="padding:6px 8px;border-bottom:1px solid #e2e8f0">Acc</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${keys.map(k => {
+                const d = map[k];
+                const kAcc = d.attempted > 0 ? Math.round((d.correct / d.attempted) * 100) : 0;
+                return `
+                  <tr>
+                    <td style="padding:6px 8px;border-bottom:1px solid #f1f5f9;font-weight:700;color:#0f172a">${escapeHtml(k)}</td>
+                    <td style="padding:6px 8px;border-bottom:1px solid #f1f5f9">${d.total}</td>
+                    <td style="padding:6px 8px;border-bottom:1px solid #f1f5f9">${d.attempted}</td>
+                    <td style="padding:6px 8px;border-bottom:1px solid #f1f5f9;color:#15803d;font-weight:700">${d.correct}</td>
+                    <td style="padding:6px 8px;border-bottom:1px solid #f1f5f9;color:#b91c1c;font-weight:700">${d.incorrect}</td>
+                    <td style="padding:6px 8px;border-bottom:1px solid #f1f5f9;color:#64748b">${d.unanswered}</td>
+                    <td style="padding:6px 8px;border-bottom:1px solid #f1f5f9;font-weight:800;color:#1d4ed8">${d.marks} / ${d.maxMarks}</td>
+                    <td style="padding:6px 8px;border-bottom:1px solid #f1f5f9;font-weight:700">${kAcc}%</td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  };
+
+  if(solSource.length > 0 && swContainer){
+    $('swAnalysisTitle').innerText = 'Subject-wise & Section-wise Results';
+    const secKeys = Object.keys(sectionMap);
+    const subKeys = Object.keys(subjectMap);
+    const showSec = secKeys.length > 0 && (secKeys.length !== subKeys.length || secKeys.some((k, i) => k !== subKeys[i]));
+    swContainer.innerHTML =
+      renderBreakdownTable('Subject-wise Breakdown', subjectMap) +
+      (showSec ? renderBreakdownTable('Section-wise Breakdown', sectionMap) : '');
+  } else if(swContainer) {
     // Single subject assessment: Authentic breakdown without inventing fake topics
     $('swAnalysisTitle').innerText = 'Assessment Statistics';
     swContainer.innerHTML = `

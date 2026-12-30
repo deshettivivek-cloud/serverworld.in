@@ -228,6 +228,17 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#1565D8;box-sh
               <input id="ceCertThreshold" type="number" value="85" min="1" max="100" title="Minimum percentage required for Certificate">
             </div>
           </div>
+          <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin:6px 0 8px;padding:7px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:12px;color:#334155">
+            <label style="display:inline-flex;align-items:center;gap:5px;margin:0;cursor:pointer;font-weight:600">
+              <input id="ceShuffleQuestions" type="checkbox" checked style="width:auto;margin:0"> Shuffle Questions per Student
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:5px;margin:0;cursor:pointer;font-weight:600">
+              <input id="ceShuffleOptions" type="checkbox" checked style="width:auto;margin:0"> Shuffle Options per Student
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:5px;margin:0;cursor:pointer;font-weight:600">
+              <input id="ceDisableManualSubmit" type="checkbox" style="width:auto;margin:0"> Disable Submit Button Until Time Ends (Auto-submit)
+            </label>
+          </div>
           <div style="margin:8px 0">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px">
               <label style="font-size:12px;font-weight:600;margin:0">Upload Question Paper File (Word (.docx) / PDF / Excel / CSV / TXT):</label>
@@ -2146,6 +2157,13 @@ async function handleCreateExam(e){
     parsedQuestions.forEach(q => { q.negative_marks = ceNeg; });
   }
 
+  const shuffleQuestions = !!(document.getElementById('ceShuffleQuestions') ? document.getElementById('ceShuffleQuestions').checked : true);
+  const shuffleOptions = !!(document.getElementById('ceShuffleOptions') ? document.getElementById('ceShuffleOptions').checked : true);
+  const disableManualSubmit = !!(document.getElementById('ceDisableManualSubmit') && document.getElementById('ceDisableManualSubmit').checked);
+  if (parsedQuestions.length > 0) {
+    parsedQuestions[0]._examSettings = { shuffleQuestions, shuffleOptions, disableManualSubmit };
+  }
+
   const pubCheck = validateExamForPublication(parsedQuestions, window.lastPageTelemetry || []);
   if (!pubCheck.canPublish && !window.__swBypassPublishGuard) {
     alert(`Assessment saved as DRAFT (not published to students).\n\n${pubCheck.criticalIssues.length} CRITICAL issue(s)${pubCheck.criticalIssues.length ? ': ' + pubCheck.criticalIssues.slice(0, 12).join(', ') : ''}\n${pubCheck.reviewPending.length} question(s) not yet marked Verified\n\nOpening Question Manager so you can review and fix them before publishing LIVE.`);
@@ -2163,6 +2181,9 @@ async function handleCreateExam(e){
     certificateThreshold: cert,
     marksPerCorrect: Number.isFinite(cePos) && cePos >= 0 ? cePos : undefined,
     negativeMarks: Number.isFinite(ceNeg) && ceNeg >= 0 ? ceNeg : undefined,
+    shuffleQuestions,
+    shuffleOptions,
+    disableManualSubmit,
     single_attempt: (testType === 'live'),
     paperType: 'interactive',
     status: (!pubCheck.canPublish && !window.__swBypassPublishGuard) ? 'DRAFT' : 'LIVE',
@@ -6020,16 +6041,24 @@ function mapAiQuestionToServerWorld(aiQ, idx) {
     signals.push({ severity: 'WARNING', code: 'DIAGRAM_REQUIRES_MANUAL_ATTACH', message: (aiQ.diagram_note || 'Diagram/image referenced in source; verify or attach image manually.') });
   }
 
+  const qTypeVal = (aiQ && aiQ.type) ? String(aiQ.type).trim() : (qtUpper === 'FILL_IN_THE_BLANK' ? 'blank' : '');
+  const correctTextVal = (aiQ && aiQ.correct_text !== undefined && aiQ.correct_text !== null && String(aiQ.correct_text).trim() !== '')
+    ? String(aiQ.correct_text).trim()
+    : ((qTypeVal === 'blank' || qtUpper === 'FILL_IN_THE_BLANK') && rawOpts.length === 1 ? String(rawOpts[0]).trim() : '');
+
   const qObj = {
     num: qNum,
     q: qText,
     opts: rawOpts,
     ans: parsedAns,
     marks: (aiQ && aiQ.marks !== null && aiQ.marks !== undefined && Number.isFinite(Number(aiQ.marks))) ? Number(aiQ.marks) : 1,
+    negative_marks: (aiQ && aiQ.negative_marks !== null && aiQ.negative_marks !== undefined && Number.isFinite(Number(aiQ.negative_marks))) ? Number(aiQ.negative_marks) : 0,
     explanation: String((aiQ && aiQ.explanation) || '').trim(),
     topic: String((aiQ && aiQ.topic) || 'General').trim() || 'General',
     section: String((aiQ && aiQ.section) || '').trim(),
     questionType: String((aiQ && aiQ.questionType) || (rawOpts.length > 0 ? 'MCQ' : 'DESCRIPTIVE')).trim(),
+    ...(qTypeVal ? { type: qTypeVal } : {}),
+    ...(correctTextVal ? { correct_text: correctTextVal } : {}),
     passage: String((aiQ && aiQ.passage) || '').trim(),
     sourcePages: Array.isArray(aiQ && aiQ.sourcePages) ? aiQ.sourcePages : [],
     mathStatus: (aiQ && aiQ.mathStatus) || (/\$\$[\s\S]+?\$\$|\$[^$]+?\$|\\ce\{/.test(qText) || rawOpts.some(o => /\$\$[\s\S]+?\$\$|\$[^$]+?\$|\\ce\{/.test(o)) ? 'LATEX_KATEX' : 'PLAIN_TEXT'),
@@ -6587,6 +6616,11 @@ async function parseBundleFile(file) {
     if (Array.isArray(clone.optionImages)) clone.optionImages = clone.optionImages.map(resolveImg);
     if (Array.isArray(clone.content_blocks)) {
       clone.content_blocks = clone.content_blocks.map(b => (b && b.type === 'IMAGE' && b.value) ? { ...b, value: resolveImg(b.value) } : b);
+    }
+    if (Array.isArray(clone.options_structured)) {
+      clone.options_structured = clone.options_structured.map(slot =>
+        Array.isArray(slot) ? slot.map(b => (b && b.type === 'IMAGE' && b.value) ? { ...b, value: resolveImg(b.value) } : b) : slot
+      );
     }
     const mapped = mapAiQuestionToServerWorld(clone, idx);
     if (typeof evaluateQuestionUncertainty === 'function') {
